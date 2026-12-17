@@ -133,8 +133,10 @@ Flow SessionRequest::read_to(int64_t to) {
                            ppl == nullptr && rt_.session().prefill_yieldable();
     // A model whose own read neither gives way nor stops at checkpoints (no PrefillYield, no edge calls) reads a solo prompt in
     // chunks of the checkpoint stride instead, ending one where a parked conversation parts from the prompt: the periodic
-    // checkpoints and YIELD go between the chunks.
-    const int64_t solo_chunk = solo_yield && !rt_.session().prefill_yieldable() && runtime_.o.prompt_cache > 0 && ppl == nullptr
+    // checkpoints and YIELD go between the chunks. A batch admission reads in the same chunks: between them the running
+    // slots get their windows and a BYIELD parks the read, so a short request is not held behind a long one.
+    const int64_t solo_chunk = (solo_yield || runtime_.admit_slot >= 0) && !rt_.session().prefill_yieldable() &&
+                                       runtime_.o.prompt_cache > 0 && ppl == nullptr
                                    ? runtime_.o.prompt_cache_stride : 0;
     const auto yield_requested = [&] {
         if (solo_yield) return runtime_.yield_req.load();
@@ -335,9 +337,21 @@ Flow SessionRequest::read_to(int64_t to) {
                 }
                 runtime_.pp_reached = std::max(runtime_.pp_reached, at);
                 progress_line("PP", at);
-                if (n - 1 - at > kWindowReadMax && yield_requested()) {
+                if (solo_yield) {
+                    if (n - 1 - at > kWindowReadMax && yield_requested()) {
+                        rt_.session().end_prompt();
+                        return park_prompt(0);
+                    }
+                    continue;
+                }
+                // a shorter request waits (BYIELD): the read gives way here, its part kept in its slot
+                if (n - 1 - at > kWindowReadMax && yield_admission()) return Flow::quit;
+                if (rt_.batch_running()) {   // the running slots' windows, with the read's loan back in the expert cache
                     rt_.session().end_prompt();
-                    return park_prompt(0);
+                    if (!prompt_decode_windows(start, [&] { return rt_.prompt_window_ready(); },
+                                               [&] { return rt_.next_batch_window(); })) return Flow::error;
+                    if (!rt_.drain_split_pipeline()) return Flow::error;
+                    if (runtime_.halted()) { cancelled = true; return Flow::quit; }
                 }
                 continue;
             }
