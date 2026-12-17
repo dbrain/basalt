@@ -145,6 +145,16 @@ struct Options : CommonOptions {
     int cvec_single = -1;                  ///< --cvec-dir single:L (project mode): layer L's direction everywhere
     /// --serve: also keep a checkpoint every N freshly read prompt tokens (0 = only at the last turn boundary)
     int64_t prompt_cache_every = model::flag_default::prompt_cache_every;
+    /// --adapter FILE: a LoRA adapter (prefill/lora.hpp) for the reads that ask for it; none by default.
+    /// --adapter-chunk N: the longest chunk such a read runs.
+    std::string adapter_path;
+    int64_t adapter_chunk = model::flag_default::adapter_chunk;
+    /// --adapter-vram-mib N: the adapter's factors kept on the card (the dense projections' first, then the routed
+    /// experts' by heat), out of the expert cache; the rest is copied per layer.  0: every factor is.
+    int64_t adapter_vram_mib = model::flag_default::adapter_vram_mib;
+    /// --adapter-heat FILE: the routed rows adapter reads counted per layer and expert, read at load to rank the experts'
+    /// factors for the resident share; without it the expert profile ranks them.
+    std::string adapter_heat;
 };
 
 /// The verifier's window rows (Options::window_rows once decided).
