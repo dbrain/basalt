@@ -93,7 +93,7 @@ def relay_auto_flags(line: str) -> bool:
 
 # First words of the stdout lines the server reads (or knowingly ignores); any other line is the engine talking to
 # its log, such as a device-side trap message.
-PROTOCOL_LINES = (AUTO_FLAGS, "INFO ", "CONV ", "READY", "T ", "P ", "L ", "PP ", "PL ", "PT ", "RESUME ", "REUSED ", "DONE", "ERR", "H ",
+PROTOCOL_LINES = (AUTO_FLAGS, "INFO ", "CONV ", "READY", "T ", "P ", "L ", "PP ", "PL ", "PT ", "RESUME ", "REUSED ", "DONE", "ERR", "H ", "J ",
                   "PROMPT ", "PMATCH ", "BADM ", "BWAIT ", "BT ", "BP ", "BDONE ", "YIELDED ", "VRAM ", "TRACE ", "CACHE ", "ENC ", "VIDEO ") + CONSOLE_LINES
 
 
@@ -102,7 +102,10 @@ LABELS_OUT_KEY = "_labels_out"   # a decision's own results: its label logits an
 # sampling keys of a capture read: the adapter on its projections, and the file every row's final hidden state goes to
 # (an absolute path without spaces); the engine generates nothing and says "H <rows> <width>" once the file is there
 ADAPTER_KEY, HID_KEY = "_adapter", "_hid"
-CAPTURE_KEYS = ((HID_KEY, "hid"),)   # the sampling key of each kind of capture read, and its engine key
+# a capture read the engine's Clef head scores on the card (INFO clef_head=1): the file of its question spec (an absolute path
+# without spaces); the engine says "J <question> <logit> ..." per question instead of writing rows
+CLEF_KEY = "_clef"
+CAPTURE_KEYS = ((HID_KEY, "hid"), (CLEF_KEY, "clef"))   # the sampling key of each kind of capture read, and its engine key
 
 
 def capture_of(sampling) -> bool:
@@ -124,6 +127,16 @@ def capture_keys(sampling) -> str:
             keys += " adapter=1"
         keys += f" {word}={path}"
     return keys
+
+
+def clef_line(line: str) -> tuple[int, list[float]] | None:
+    """`J <question> <logit> ...`: one question's option logits, None for a line that is not one."""
+    parts = line.split()
+    try:
+        qi, logits = int(parts[1]), [float(x) for x in parts[2:]]
+    except (IndexError, ValueError):
+        return None
+    return (qi, logits) if qi >= 0 and logits else None
 
 
 def hid_line(line: str) -> dict | None:

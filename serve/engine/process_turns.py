@@ -102,7 +102,7 @@ class EngineTurns:
                     stamps.setdefault("admitted", time.time())
                 phase = "solo"
                 self._ctl_mode, self._ctl_result, self._yielded, self._ctl_erred, self._ctl_labels = "solo", None, None, False, None
-                self._ctl_hid = None
+                self._ctl_hid = self._ctl_clef = None
                 run0, asked = len(out), 0.0
 
                 def tick():
@@ -135,7 +135,7 @@ class EngineTurns:
                 if isinstance(self.last, dict):
                     self.last["labels"] = self._ctl_labels
                 if isinstance(sampling.get(LABELS_OUT_KEY), dict):
-                    sampling[LABELS_OUT_KEY].update(labels=self._ctl_labels, hid=self._ctl_hid,
+                    sampling[LABELS_OUT_KEY].update(labels=self._ctl_labels, hid=self._ctl_hid, clef_logits=self._ctl_clef,
                                                     reused=(self.last or {}).get("reused") if isinstance(self.last, dict) else None)
                 self.ctl.release()
                 have_ctl = False

@@ -11,7 +11,7 @@ from serve.api.logprobs import parse_line as logprob_line, token as logprob_toke
 from serve.engine import suspend
 from serve.engine.errors import EngineDied, EngineSilent, WakeBlocked
 from serve.util import vram
-from serve.engine.process_lines import hid_line, label_line, request_err
+from serve.engine.process_lines import clef_line, hid_line, label_line, request_err
 
 
 _WAKE = object()
@@ -568,6 +568,15 @@ class EngineControl:
                     got = hid_line(line)
                     if got is not None:                      # (else not the engine's H line: left to the log)
                         self._ctl_hid = got
+                    continue
+                if line.startswith("J "):                    # a clef read's logits of one question
+                    got = clef_line(line)
+                    if got is not None:
+                        qi, logits = got
+                        if self._ctl_clef is None:
+                            self._ctl_clef = []
+                        self._ctl_clef.extend([None] * (qi + 1 - len(self._ctl_clef)))
+                        self._ctl_clef[qi] = logits
                     continue
                 if line.startswith("T "):
                     clock.token()
