@@ -68,6 +68,13 @@ if(BUILD_TESTING)
   target_link_libraries(prefill_lora_gemm_test PRIVATE model_qwen4exp_prefill ${_gpu_runtime_target})
   basalt_gpu_test(NAME prefill_lora_gemm_test COMMAND prefill_lora_gemm_test)
   set_tests_properties(prefill_lora_gemm_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+  # Clef-2's joint schema head: its spec and config parsing (no GPU), and its logits against the FP32 reference's with
+  # timings (CLEF_DIR names the head's directory, CLEF_FIXTURES the fixtures'; either unset skips the GPU test)
+  add_executable(clef_head_test tests/models/qwen4exp/prefill/clef_head_test.cpp)
+  target_link_libraries(clef_head_test PRIVATE model_qwen4exp_prefill ${_gpu_runtime_target})
+  basalt_cpu_test(NAME clef_head_spec_test COMMAND clef_head_test --spec)
+  basalt_gpu_test(NAME clef_head_test COMMAND clef_head_test)
+  set_tests_properties(clef_head_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   # a stale residency entry in each fused path: the refusal, in the streamed walk's words
   add_executable(prefill_fused_refusal_test tests/models/qwen4exp/prefill/prefill_fused_refusal_test.cpp)
   target_include_directories(prefill_fused_refusal_test PRIVATE src)

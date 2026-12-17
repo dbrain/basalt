@@ -3,11 +3,31 @@
 #include "basalt/core/progress.hpp"
 #include "../cli/tokens.hpp"
 #include "logprobs.hpp"
+#include "basalt/platform/file.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 
 namespace basalt::program::serve {
+
+namespace {
+
+// A clef= spec: a small JSON file the server wrote for this request (a spec past the cap is no decision's).
+bool read_text_file(const std::string& path, std::string& out) {
+    constexpr size_t kCap = 4u << 20;
+    out.clear();
+    std::FILE* f = basalt::platform::open_file_utf8(path, "rb");
+    if (f == nullptr) return false;
+    char buf[65536];
+    size_t got = 0;
+    while ((got = std::fread(buf, 1, sizeof buf, f)) > 0 && out.size() <= kCap) out.append(buf, got);
+    const bool ok = std::ferror(f) == 0 && out.size() <= kCap;
+    std::fclose(f);
+    return ok;
+}
+
+}  // namespace
 
 Flow Request::parse() {
     runtime_.stop_req.store(false);   // a STOP that arrived between requests is stale
@@ -76,6 +96,8 @@ Flow Request::parse() {
     req_ckpt = 0;
     req_adapter = false;
     req_hid.clear();
+    req_clef.clear();
+    req_clef_spec.clear();
     req_clip = 0;   // clip=1: the cap follows the room left after tokenizing or respelling the prompt
     auto req_script_filter = runtime_.o.script_filter;
     if (endp != nullptr) {   // GENI takes the same keys (image requests were always greedy); its
@@ -148,6 +170,7 @@ Flow Request::parse() {
             else if (key == "clip") req_clip = std::atoi(tok.c_str() + eq + 1);
             else if (key == "adapter") req_adapter = std::atoi(tok.c_str() + eq + 1) != 0;
             else if (key == "hid") req_hid = tok.substr(eq + 1);
+            else if (key == "clef") req_clef = tok.substr(eq + 1);
             else if (key == "ppl") req_ppl = std::atoi(tok.c_str() + eq + 1);
             else if (key == "ppl_t") req_ppl_t = std::atoi(tok.c_str() + eq + 1);
             else if (key == "ppl_score") req_ppl_score = std::atoi(tok.c_str() + eq + 1);
@@ -266,17 +289,25 @@ Flow Request::parse() {
     }
     n = (int64_t) ids.size();
     if (req_adapter && !capture()) {   // the decode windows have no adapter: an adapter read is a capture read
-        std::printf("ERR adapter=1 needs hid=<path> (an adapter read captures the hidden states and generates nothing)\n");
+        std::printf("ERR adapter=1 needs hid=<path> or clef=<path> (an adapter read captures the hidden states and generates "
+                    "nothing)\n");
         return Flow::next;
     }
     if (capture()) {
-        const char* why = geni ? "text prompts only"
+        const char* key = req_clef.empty() ? "hid" : "clef";
+        const std::string& path = req_clef.empty() ? req_hid : req_clef;
+        const char* why = !req_hid.empty() && !req_clef.empty() ? "hid= and clef= are two captures: one of them"
+                          : geni ? "text prompts only"
                           : req_ppl >= 0 || req_score >= 0 ? "not with ppl or score"
-                          : !std::filesystem::path(req_hid).is_absolute() ? "an absolute path, with no spaces"
-                                                                          : nullptr;
-        const std::string refusal = why != nullptr ? std::string(why) : capture_refusal(req_adapter);
+                          : !std::filesystem::path(path).is_absolute() ? "an absolute path, with no spaces"
+                                                                       : nullptr;
+        std::string refusal = why != nullptr ? std::string(why) : capture_refusal(req_adapter);
+        if (refusal.empty() && !req_clef.empty()) {
+            if (!read_text_file(req_clef, req_clef_spec)) refusal = "cannot read " + req_clef;
+            else refusal = head_refusal(req_clef_spec, n);
+        }
         if (!refusal.empty()) {
-            std::printf("ERR hid: %s\n", refusal.c_str());
+            std::printf("ERR %s: %s\n", key, refusal.c_str());
             return Flow::next;
         }
     }

@@ -380,8 +380,14 @@ private:
         std::chrono::steady_clock::time_point t0;
         int64_t chunks = 0, experts_streamed = 0;
         uint64_t adapter_streamed = 0;
+        bool head = false;             ///< scored by the Clef head (PrefillRequest::Head)
+        double head_ms = 0;            ///< the head's begin and finish, outside the layers
     };
     void capture_begin(const basalt::model::PrefillRequest& r, CaptureMark& at);
+    /// The Clef head's read: begun with the capture's first part (its spec and every id of the prompt), finished by the
+    /// part that reads the last row; false with `e` fails the capture.
+    bool capture_head_begin(const basalt::model::PrefillRequest& r, CaptureMark& at, std::string& e);
+    bool capture_head_finish(const basalt::model::PrefillRequest& r, CaptureMark& at, std::string& e);
     void capture_end();
     /// A capture read's timing line (the log) and its /metrics facts (INFO), once its stream is idle.
     void capture_report(int64_t tokens, const CaptureMark& at);

@@ -117,6 +117,7 @@ struct Prefill::Impl {
     // a capture read (`hid_out`): every position's final hidden row appended; capture_hidden copies a chunk's rows into
     // hid_pinned on the stream and Chunk::finish appends them
     std::vector<float>* hid_out = nullptr;
+    ClefHead* head = nullptr;   // or the Clef head takes them on the device, chunk by chunk (in place of hid_out)
     float* hid_pinned = nullptr;
     size_t hid_pinned_floats = 0;
     int64_t hid_pending = 0;

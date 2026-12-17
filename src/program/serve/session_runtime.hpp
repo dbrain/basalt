@@ -346,11 +346,15 @@ private:
     Flow read_to(int64_t to) override;
     Flow read_windows(int64_t to, int fw);
     std::string capture_refusal(bool adapter) const override { return rt_.session().capture_refusal(adapter); }
+    std::string head_refusal(const std::string& spec, int64_t rows) const override {
+        return rt_.session().head_refusal(spec, rows);
+    }
     // session_capture.cpp
     /// A capture read's prompt: positions at..to through the model's prompt path, the adapter on with adapter=1, every
-    /// row's final hidden state into hidden_.
+    /// row's final hidden state into hidden_ (hid=) or into the model's decision head (clef=).
     Flow read_capture(int64_t to);
-    /// A capture read's end in place of the decode: the rows to req_hid (the HID1 file) and the H line.
+    /// A capture read's end in place of the decode: the rows to req_hid (the HID1 file) and the H line, or the head's J
+    /// lines (clef=).
     Flow capture_finish();
     basalt::model::Result read_beside(basalt::model::PrefillRequest& pr, bool& failed);
     bool yield_admission();
@@ -398,6 +402,7 @@ private:
     int64_t branch_at_ = -1;    // a checkpoint where a parked conversation parts from this prompt
     int64_t last_check_ = 0;    // the last position a checkpoint of this read was taken at
     std::vector<float> hidden_;   // a capture read's rows (n x the model's width, FP32)
+    basalt::model::PrefillRequest::Head head_;   // a clef= capture's spec and, once read, its logits
     bool end_pending_ = false;  // a capture read's end_prompt waits for its DONE line (prompt_end)
 };
 

@@ -237,6 +237,9 @@ adapter-vram-mib.doc = {type = "MiB", default = "0 (every factor is copied per r
 adapter-heat.flag = {value = "FILE", type = "string", models = ["qwen4exp"]}
 adapter-heat.help = "the routed rows adapter reads counted per expert: read at start to rank the\nexperts' factors for --adapter-vram-mib (default: the expert profile\nranks them), written at exit"
 adapter-heat.doc = {type = "file", default = "the expert profile's ranking", text = "Flash-Next only. The routed rows adapter reads counted per layer and expert, which rank the routed experts' factors for `adapter-vram-mib`. Read at start, written at exit."}
+clef-head.flag = {value = "DIR", type = "string", models = ["qwen4exp"]}
+clef-head.help = "with --adapter: Clef-2's joint schema head (joint_head.safetensors,\njoint_head_config.json, lm_head.bf16); requests with adapter=1 clef=SPEC read\nwith the adapter and print one J line of option logits per question"
+clef-head.doc = {type = "directory", default = "none", text = "Flash-Next only, with `adapter`. Clef-2's joint schema head: a directory with `joint_head.safetensors`, `joint_head_config.json` and `lm_head.bf16`. Its weights and a workspace for a 4,096-token decision take VRAM before the expert cache is sized. `/v1/systemone` then answers with one Clef read."}
 suffix-draft.flag = {value = "N", type = "int", min_models = ["qwen4exp", "deepseek41", "qwen35", "qwen35moe", "hy4flash", "ernie55"], default = 3, models = ["qwen4exp", "deepseek41", "qwen35", "qwen35moe", "hy4flash", "inkling2", "ernie55", "gemma4"]}
 suffix-draft.help = "prompt lookup: draft from an earlier repeat of the last N+ tokens of context\nwhen it pays (default {default}; 0 = MTP only)"
 suffix-draft.doc = {type = "tokens", default = "3 (`0` = the drafter only)", text = "Every model but GLM. Prompt lookup: fill a window from an earlier repeat of at least N tokens. Its index takes host RAM by `max-context`: 64 MiB per slot at 262,144 tokens."}

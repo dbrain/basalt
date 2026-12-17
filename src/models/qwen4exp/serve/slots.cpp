@@ -707,7 +707,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     const bool own_table = vis_rope_offset(b) != 0;
     if (mtp_on) mtp.set_rope_offset(mtp.main_store(), vis_rope_offset(b));   // vis_set sets the slot store's offset
     // a capture read takes every token through the prompt path, the prompt's last one too, on the main card alone
-    const bool capture = r.adapter || r.hidden != nullptr;
+    const bool capture = r.adapter || r.hidden != nullptr || r.head != nullptr;
     read_no_split_ = own_table || sp.embd_rows != nullptr || capture;
     make_view(view, b);
     sp.set_session(view);   // (it waits for the last read's warm-up of the PLE rows: the tokens below may go)
@@ -780,9 +780,10 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
         slot.ple_token = view.ple_token;
         return ok;
     };
-    const bool ok = slot_read_with_mrope(window, own_table, [&](bool select) {
+    bool ok = (!capture || capture_head_begin(r, capture_mark, e)) && slot_read_with_mrope(window, own_table, [&](bool select) {
         if (select) vis_select(b); else vis_unselect();
     }, read_window, read_prompt);
+    if (ok && capture) ok = capture_head_finish(r, capture_mark, e);
     sp.should_stop = nullptr;
     read_no_split_ = false;
     committed = ok;

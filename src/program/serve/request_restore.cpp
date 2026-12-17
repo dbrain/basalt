@@ -116,7 +116,7 @@ Flow Request::restore() {
     solo_req = in_slot && runtime_.solo_slot > 0;   // decoded here, solo-style, on the slot's own state
     batch_first = in_slot && !solo_req;
     if (capture() && slot_b > 0) {   // a capture read takes slot 0, the solo session (the server sends it there)
-        std::printf("ERR hid: a capture read runs in slot 0\n");
+        std::printf("ERR %s: a capture read runs in slot 0\n", req_clef.empty() ? "hid" : "clef");
         return Flow::next;
     }
     runtime_.stats.start(slot_b);   // the slot's figures (BDONE's expert counts, the console's XSLOT) are this request's from here

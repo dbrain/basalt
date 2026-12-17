@@ -82,6 +82,7 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
     case Flag::adapter_chunk: o.adapter_chunk = value.number; break;
     case Flag::adapter_vram_mib: o.adapter_vram_mib = value.number; break;
     case Flag::adapter_heat: o.adapter_heat = text; break;
+    case Flag::clef_head: o.clef_head = text; break;
     case Flag::drafter: o.drafter = text; break;
     case Flag::dmtp_weights: o.dmtp_weights = text; break;
     case Flag::draft_vocab: o.draft_vocab = text; break;
