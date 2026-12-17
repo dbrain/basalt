@@ -156,6 +156,10 @@ template <bool GATHER, bool SWIGLU> void launch256(const GemmArgs& a, dim3 grid,
 void run(const Product& p, void* stream) {
     if (p.base || p.blobs) {   // a layer's experts in one launch
         if (p.n <= 0 || p.blocks <= 0) return;
+        if (p.delta) {
+            basalt::log::error("basalt", "prefill fp4: a layer's experts in one launch take no adapter deltas");
+            std::exit(1);
+        }
         if ((p.ids != nullptr) != p.swiglu || !p.blk_off) {
             basalt::log::error("basalt", "prefill fp4: a layer's experts need blk_off and token rows with the gate");
             std::exit(1);
@@ -198,6 +202,7 @@ void run(const Product& p, void* stream) {
     a.gs = p.gs; a.bounds = p.bounds; a.tile_off = p.tile_off; a.ids = p.ids; a.dst = p.dst; a.ld_dst = p.ld_dst;
     a.tail_off = p.tail_off;
     a.a4s = p.ids ? (const uint8_t*) p.a4 + (size_t) p.tokens * (size_t) (p.w_cols / 2) : nullptr;
+    a.delta = p.delta; a.ld_delta = p.ld_delta;
     const int block_rows = kBlockTiles * kTileTokens;
     const dim3 grid((unsigned) (p.w_rows / kRowsPerBlock), (unsigned) ((p.max_rows + block_rows - 1) / block_rows),
                     (unsigned) p.n);
@@ -227,11 +232,14 @@ void run_experts(const Group& g, int i0, int n, void* stream) {
     gu.w_off = 0; gu.w_rows = 2 * kFF; gu.w_cols = kN; gu.n = n;
     gu.a4 = g.a4x; gu.gs = g.gsx; gu.ids = g.ids; gu.tokens = g.tokens; gu.bounds = g.bounds_dev + i0;
     gu.swiglu = true; gu.tail_off = g.tail_off;
-    gu.dst = g.h - r0 * kFF; gu.ld_dst = kFF; gu.max_rows = maxr;
+    // with an adapter's deltas, h holds every run of the group (indexed from the group's first row)
+    float* const h = g.delta != nullptr ? g.h + (r0 - g.bounds_host[0]) * kFF : g.h;
+    gu.dst = h - r0 * kFF; gu.ld_dst = kFF; gu.max_rows = maxr;
+    gu.delta = g.delta; gu.ld_delta = 2 * kFF;
     run(gu, stream);
     rebase(g.bounds_dev + i0, n, g.rel, stream);   // this run's own row bounds
     plan(g.rel, n, g.toh, stream);
-    quantize(g.h, nullptr, g.rel, g.toh, n, g.a4h, g.gsh, kFF, kFF, nr, stream);
+    quantize(h, nullptr, g.rel, g.toh, n, g.a4h, g.gsh, kFF, kFF, nr, stream);
     Product dn;
     for (int i = 0; i < n; ++i) dn.blob[i] = gu.blob[i];
     dn.w_off = g.down_off; dn.w_rows = kN; dn.w_cols = kFF; dn.n = n;
@@ -271,7 +279,9 @@ void run_batch(const Batch& b, void* stream) {
         a.a4 = (const uint8_t*) b.a4x;
         a.a4s = (const uint8_t*) b.a4x + (size_t) b.tokens * (size_t) (kN / 2);
         a.gs = b.gsx; a.h = b.h_bf16; a.ld = kFF; a.tail_off = b.tail_off;
+        a.delta16 = b.delta16; a.ld_delta = 2 * kFF;
         tma::launch<true>(a, 2 * kFF, 0, b.total_rows, s);
+        a.delta16 = nullptr;
         if (kFF == 512) quantize_bf16_kernel<512><<<qblocks, 256, 0, s>>>(b.h_bf16, b.bounds, b.tile_off, b.n, (uint8_t*) b.a4h, b.gsh);
         else quantize_bf16_kernel<640><<<qblocks, 256, 0, s>>>(b.h_bf16, b.bounds, b.tile_off, b.n, (uint8_t*) b.a4h, b.gsh);
         ck(cudaGetLastError(), "quantize_bf16");
@@ -282,6 +292,10 @@ void run_batch(const Batch& b, void* stream) {
         return;
     }
 
+    if (b.delta16 != nullptr) {
+        basalt::log::error("basalt", "prefill fp4: an adapter's deltas need the TMA kernels");
+        std::exit(1);
+    }
     BatchGemmArgs gu{};
     for (int j = 0; j < b.n; ++j) gu.blob[j] = b.blob[j];
     gu.w_off = 0; gu.w_cols = kN; gu.half = kFF; gu.n = b.n;

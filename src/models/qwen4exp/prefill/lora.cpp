@@ -1,5 +1,5 @@
-// src/models/qwen4exp/prefill/lora.cpp - the loaded adapter's factors: resident on the card, or page-locked on the host
-// and staged per layer (see include/basalt/models/qwen4exp/prefill/lora.hpp).
+// src/models/qwen4exp/prefill/lora.cpp - the adapter reads' timer, and the loaded adapter's factors: resident on the
+// card, or page-locked on the host and staged per layer (see include/basalt/models/qwen4exp/prefill/lora.hpp).
 #include "basalt/models/qwen4exp/prefill/lora.hpp"
 
 #include "basalt/log.hpp"
@@ -14,6 +14,64 @@ namespace basalt::prefill::lora {
 namespace {
 uint64_t al(uint64_t v) { return (v + kAlign - 1) / kAlign * kAlign; }
 }  // namespace
+
+// ---- the timer
+
+void Timer::reset(bool on) {
+    on_ = on;
+    used_ = 0;
+    spans_.clear();
+    for (int& o : open_) o = -1;
+}
+
+int Timer::record(cudaStream_t s) {
+    if (used_ == pool_.size()) {
+        cudaEvent_t ev = nullptr;
+        if (cudaEventCreate(&ev) != cudaSuccess) {
+            (void) cudaGetLastError();
+            on_ = false;   // no more events: this read's timing stops (the read goes on)
+            return -1;
+        }
+        pool_.push_back(ev);
+    }
+    if (cudaEventRecord(pool_[used_], s) != cudaSuccess) {
+        (void) cudaGetLastError();
+        on_ = false;
+        return -1;
+    }
+    return (int) used_++;
+}
+
+void Timer::begin(Phase p, cudaStream_t s) {
+    if (on_) open_[p] = record(s);
+}
+
+void Timer::end(Phase p, cudaStream_t s) {
+    if (!on_ || open_[p] < 0) return;
+    const int b = record(s);
+    if (b >= 0) spans_.push_back({p, open_[p], b});
+    open_[p] = -1;
+}
+
+bool Timer::collect(double ms[kPhaseCount]) {
+    for (int i = 0; i < kPhaseCount; ++i) ms[i] = 0.0;
+    for (const Span& s : spans_) {
+        float t = 0.0f;
+        if (cudaEventElapsedTime(&t, pool_[(size_t) s.a], pool_[(size_t) s.b]) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return false;
+        }
+        ms[s.p] += t;
+    }
+    return true;
+}
+
+Timer& read_timer() {
+    static Timer t;
+    return t;
+}
+
+// ---- the loaded adapter
 
 bool Adapter::load(const std::string& path, const ModelDims& d, const LoadOptions& o, std::string& err) {
     if (loaded()) {
@@ -247,13 +305,19 @@ bool Adapter::load(const std::string& path, const ModelDims& d, const LoadOption
     heat_path_ = o.heat_path;
     n_tensors_ = h.tensors.size();
     device_bytes_ = res_at + (slot_bytes > 0 ? (uint64_t) o.ring * slot_bytes : 0);
-    loaded_ = true;
+    loaded_ = true;   // factor() answers from here on: the products' tables are built from it
+    if (!products_load(o, err)) {
+        loaded_ = false;   // the buffers stay with the process, as a loaded adapter's do
+        return false;
+    }
     basalt::log::info("basalt", "adapter %s: %zu tensors%s%s; %.0f MiB on the card: %.0f MiB resident (%lld of %lld "
-                      "experts' factors, heat from %s), %d x %.1f MiB staging; %.0f MiB pinned, streamed per read",
+                      "experts' factors, heat from %s), %d x %.1f MiB staging, %.1f MiB work, %.1f MiB scratch for "
+                      "chunks of %lld; %.0f MiB pinned, streamed per read",
                       path.c_str(), n_tensors_, h.source.empty() ? "" : " from ", h.source.c_str(),
                       (double) device_bytes_ / 1048576.0, (double) res_at / 1048576.0, (long long) res_experts,
                       (long long) n_expert_units, heat_from.c_str(), slot_bytes > 0 ? o.ring : 0,
-                      (double) slot_bytes / 1048576.0, (double) stream_total / 1048576.0);
+                      (double) slot_bytes / 1048576.0, (double) work_bytes_ / 1048576.0,
+                      (double) scratch_bytes_ / 1048576.0, (long long) o.max_tokens, (double) stream_total / 1048576.0);
     return true;
 }
 
@@ -307,10 +371,13 @@ bool Adapter::begin_layer(int64_t layer, int64_t end, cudaStream_t cs, std::stri
     for (int64_t k = 1; k < (int64_t) slot_.size(); ++k)
         if (layer + k < std::min<int64_t>(end, (int64_t) layers_.size()) && !stage(layer + k, err)) return false;
     if (stream_bytes_[(size_t) layer] == 0) return true;
+    Timer& tm = read_timer();
+    tm.begin(kCopyWait, cs);
     if (cudaStreamWaitEvent(cs, copied_[(size_t) layer % slot_.size()], 0) != cudaSuccess) {
         err = "adapter: the wait for layer " + std::to_string(layer) + "'s factors failed";
         return false;
     }
+    tm.end(kCopyWait, cs);
     return true;
 }
 

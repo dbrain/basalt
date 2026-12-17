@@ -145,13 +145,20 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
                 if (q2) j.act[r] = &m.cpu_actq[(size_t) tk];
                 else j.nact[r] = m.cpu_nact.data() + (size_t) tk * act_stride;
                 j.out[r] = m.cpu_rows + (size_t) (pr - r0c) * N;
+                if (m.lora_on) {   // the adapter's gate/up delta in, the SwiGLU rows out (Group::lora_begin)
+                    j.gu_add[r] = m.cpu_gu + (size_t) (pr - r0c) * 2 * FF;
+                    j.h_out[r] = m.cpu_h + (size_t) (pr - r0c) * FF;
+                }
             }
             m.cpu_jobs.push_back(j);
         }
-        cpu_fut = std::async(std::launch::async, [&m = m, &cf, &cpu_ms = cpu_ms, q2, T = T, &owner = owner, act_stride, per_fmts]() -> bool {
+        const bool lora = m.lora_on;
+        cpu_fut = std::async(std::launch::async, [&m = m, &cf, &cpu_ms = cpu_ms, q2, T = T, &owner = owner, act_stride, per_fmts,
+                                                  lora]() -> bool {
             const core::OnDevice od(m.device);
             const auto t0 = Clock::now();
             cudaEventSynchronize(m.cpu_ev_x);   // the activations are on the host
+            if (lora) cudaEventSynchronize(m.cpu_ev_gu);   // and the adapter's gate/up deltas
             for (int64_t t = 0; t < T; ++t) {
                 if (!m.cpu_need[(size_t) t]) continue;
                 if (q2) kc::act_quant_any(m.cpu_x + (size_t) t * N, (int) N, m.cpu_actq[(size_t) t]);

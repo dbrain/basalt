@@ -54,6 +54,11 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
                                                                  {"indexer.k_proj.weight", wik, m.idx_raw}}, err)
                      : indexer_bf16()))
             return false;
+        // the adapter's deltas on the raw projections, before the norms and the rotation
+        if (m.lora_on && !lora_dense(v.layer(), m.mixed_h, lora::Elem::F16, N,
+                                     {{lora::kQ, m.Qfb, lora::Elem::BF16, NH * 512}, {lora::kK, m.Kb, lora::Elem::BF16, 512},
+                                      {lora::kV, m.Vb, lora::Elem::BF16, 512}}))
+            return false;
         norm_rope(m.Kb, 512, 256, m.Kb, 512, 256, (const float*) wkn->data, T, 2, 256, EPS, p0,
                   basalt::kernels::rope_scaling(), m.cs);
     } else {
@@ -69,6 +74,10 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
                             : indexer_bf16())) {
             return false;
         }
+        if (m.lora_on && !lora_dense(v.layer(), m.mixed_h, lora::Elem::F16, N,
+                                     {{lora::kQ, m.Qf, lora::Elem::F32, NH * 512}, {lora::kK, m.Kc, lora::Elem::F32, 512},
+                                      {lora::kV, m.Vc, lora::Elem::F32, 512}}))
+            return false;
         norm_rope(m.Kc, 512, 256, m.Kc, 512, 256, (const float*) wkn->data, T, 2, 256, EPS, p0,
                   basalt::kernels::rope_scaling(), m.cs);
     }
@@ -300,6 +309,9 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     // the o-projection: from the plane the attention filled (rows_i8), else from its FP16 rows
     if (!dense_proj(m.gemm, g.native_dense, v, rows_i8 ? nullptr : m.attn_h, T, {{"attn_output.weight", wo, m.bo}}, err,
                     i8::Epilogue::StoreBF16))
+        return false;
+    // attn_h holds the gated rows on every path (the union kernels write them beside the plane)
+    if (m.lora_on && !lora_dense(v.layer(), m.attn_h, lora::Elem::F16, ZV, {{lora::kOut, m.bo, lora::Elem::BF16, N}}))
         return false;
     ++qsa_index;
     return true;

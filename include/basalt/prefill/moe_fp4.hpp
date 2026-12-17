@@ -93,6 +93,10 @@ struct Product {
     /// A layer's gate/up product (base set, swiglu): the tail-scaled GELU gate (tanh form) gelu(g s_gate) (u s_up) s_down
     /// in place of the SwiGLU (no softcaps).
     bool gelu = false;
+    /// A gate/up product (swiglu, not FLAT): an additive delta of the tail-scaled gate and up values, FP32 rows of
+    /// 2 x w_rows / 2 values (gate then up) indexed by absolute row, ld_delta apart (null: none)
+    const float* delta = nullptr;
+    int64_t ld_delta = 0;
 };
 void run(const Product& p, void* stream);
 /// The 16-byte scale tail at `tail_off` of each of p's n blobs to dst[4 j .. 4 j + 3] (the tail swiglu reads).
@@ -117,6 +121,9 @@ struct Group {
     float* gsh = nullptr;
     int32_t *toh = nullptr, *rel = nullptr; ///< kMaxExperts + 1 entries each
     int n_embd = 0, ff = 0;                 ///< the expert's input and intermediate widths (the caller's)
+    /// An adapter read: the gate/up deltas (Product::delta, absolute rows of 2 ff floats); `h` is then indexed by
+    /// absolute row from the group's first (the caller keeps every run's rows)
+    const float* delta = nullptr;
 };
 /// Runs consecutive experts [i0, i0 + n) of the group (n >= 1): rows of `bounds_host` rows [i0, i0 + n].
 void run_experts(const Group& g, int i0, int n, void* stream);
@@ -153,6 +160,9 @@ struct Batch {
     /// Widths the TMA kernels take (tma_fits): the down product leaves BF16 rows in dm16 when set, else FP32 rows
     /// in dm.
     uint16_t* dm16 = nullptr;
+    /// An adapter read: the gate/up deltas the SwiGLU adds to the tail-scaled gate and up values, BF16 rows of 2 ff
+    /// (gate then up) by absolute row (null: none; the TMA kernels only)
+    const uint16_t* delta16 = nullptr;
 };
 /// Whether run_batch takes the TMA kernels for these widths.
 bool tma_fits(int n_embd, int ff);

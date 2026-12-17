@@ -14,8 +14,10 @@
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/core/peer_experts.hpp"
+#include "basalt/models/qwen4exp/prefill/lora.hpp"
 #include <algorithm>
 #include <atomic>
+#include <initializer_list>
 #include <string>
 #include <thread>
 #include <vector>
@@ -89,6 +91,9 @@ struct Prefill::Run::Chunk {
     bool moe(int64_t l, const core::LayerView& v);
     bool shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
                        const core::WeightRef* wsu, const core::WeightRef* wsd, bool gate_done);
+    /// An adapter read (m.lora_on): layer `layer`'s deltas of the projections `outs`, which all read the chunk's T rows
+    /// X (`ldx` elements apart), added to their rows (Adapter::dense); roles the adapter lacks are skipped.  False: err.
+    bool lora_dense(int64_t layer, const void* X, lora::Elem xt, int64_t ldx, std::initializer_list<lora::DenseOut> outs);
     int finish();
     const uint8_t* remote_blob(int64_t l, int32_t e) { return run.remote_blob(l, e); }
     void copy_ahead(int64_t L);
@@ -138,8 +143,8 @@ struct Prefill::Run::Chunk {
     // `used` event recorded), so the copy stream never waits on an event that is not queued yet
     const basalt::kernels::cpu::ExpertLayout& lay0 = basalt::kernels::cpu::expert_layout();
     const bool stream_all = m.ring > STAGE && T >= stream_all_min() && m.src != nullptr;
-    // the peer takes the rows of a routed-only chunk up to its buffers' size
-    PeerPrefill* const ppc = m.pp && m.peer_share && T <= m.pp->T_max ? m.pp.get() : nullptr;
+    // the peer takes the rows of a routed-only chunk up to its buffers' size (an adapter read keeps every row here)
+    PeerPrefill* const ppc = m.pp && m.peer_share && T <= m.pp->T_max && !m.adapter_read ? m.pp.get() : nullptr;
     std::vector<StreamEntry> seq;
     std::vector<size_t> seq_start;
     size_t consumed = 0;

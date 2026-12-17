@@ -58,6 +58,12 @@ if(BUILD_TESTING)
   add_executable(prefill_lora_file_test tests/models/qwen4exp/prefill/prefill_lora_file_test.cpp)
   target_link_libraries(prefill_lora_file_test PRIVATE model_qwen4exp_prefill ${_gpu_runtime_target})
   basalt_cpu_test(NAME prefill_lora_file_test COMMAND prefill_lora_file_test)
+  # the adapter's products (dequant, stacked dense, the routed steps of the MMQ and FP4 walks, residency) against a double
+  # reference, on a synthetic adapter file
+  add_executable(prefill_lora_gemm_test tests/models/qwen4exp/prefill/prefill_lora_gemm_test.cpp)
+  target_link_libraries(prefill_lora_gemm_test PRIVATE model_qwen4exp_prefill ${_gpu_runtime_target})
+  basalt_gpu_test(NAME prefill_lora_gemm_test COMMAND prefill_lora_gemm_test)
+  set_tests_properties(prefill_lora_gemm_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   # a stale residency entry in each fused path: the refusal, in the streamed walk's words
   add_executable(prefill_fused_refusal_test tests/models/qwen4exp/prefill/prefill_fused_refusal_test.cpp)
   target_include_directories(prefill_fused_refusal_test PRIVATE src)
