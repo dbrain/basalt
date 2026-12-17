@@ -22,4 +22,10 @@ inline int prefill_chunk_rows(int tokens, int capacity, int resumed = 0) {
     return (tokens + chunks - 1) / chunks;
 }
 
+/// The rows of the chunk at `t0` of a read of `tokens` in chunks of `per`: one ends at `cut` (0: none).
+inline int prefill_chunk_rows_at(int t0, int tokens, int per, int cut) {
+    const int rows = per < tokens - t0 ? per : tokens - t0;
+    return cut > t0 && cut < t0 + rows ? cut - t0 : rows;
+}
+
 }  // namespace basalt::model
