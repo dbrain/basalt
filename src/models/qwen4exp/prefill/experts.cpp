@@ -10,6 +10,11 @@ namespace basalt::prefill {
 using namespace detail;
 
 bool Prefill::Run::Chunk::Experts::execute() {
+    // an adapter read's expert deltas go into the MMQ and FP4 walks (lora_begin): any other walk is refused, never skipped
+    if (m.adapter_read && (fused_l || mx8_flat_l || mx8_l || !use_mmq || !lay.native)) {
+        err = "prefill: an adapter read runs the experts on MMQ or FP4, and layer " + std::to_string(l) + "'s do not take it";
+        return false;
+    }
     if (fused_l) {
         if (!fused()) return false;
     } else if (fp4_fused_l) {
@@ -33,6 +38,7 @@ bool Prefill::Run::Chunk::Experts::execute() {
 
 bool Prefill::Run::Chunk::Experts::Group::execute() {
     if (!group()) return false;
+    if (m.lora_on && !lora_begin()) return false;
     if (!cpu_start()) return false;
     if (!prepare_products()) return false;
     if (!peer_experts()) return false;   // enqueue the peer's share before the primary's own experts

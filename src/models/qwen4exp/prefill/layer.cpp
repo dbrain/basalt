@@ -50,6 +50,21 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         }
     }
     if (l == 1 && LB == 0 && ple_on) copy_ahead(1);
+    // an adapter read times its layers (lora::read_timer: events only, read after the read)
+    if (m.adapter_read) lora::read_timer().begin(lora::kLayers, m.cs);
+    // an adapter read: this layer's factors staged (the next layers' uploads go on beside it)
+    if (m.lora_on && !lora::adapter().begin_layer(l, LE, m.cs, err)) return false;
+    // the slot is free again after the layer's last kernel on every way out (an early return too: the kernels queued so
+    // far still read it, and the next upload into it waits for them)
+    struct StageRelease {
+        bool on, timed;
+        int64_t l;
+        cudaStream_t cs;
+        ~StageRelease() {
+            if (on) lora::adapter().end_layer(l, cs);
+            if (timed) lora::read_timer().end(lora::kLayers, cs);
+        }
+    } stage_release{m.lora_on, m.adapter_read, l, m.cs};
     // ---- the PLE block at layer 1, token by token (its conv reads the previous tokens' rows)
     if (!ple_layer(l)) return false;
     for (int half = 0; half < 2; ++half) {

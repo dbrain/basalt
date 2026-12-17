@@ -25,6 +25,7 @@
 #include "basalt/prefill/moe_mxfp8.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
+#include "basalt/models/qwen4exp/prefill/lora.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
 #include <cmath>
@@ -41,6 +42,7 @@ namespace detail {
 int64_t g_stream_all_min = Prefill::kStreamAllMinDefault;
 int g_ring_depth = kPrefillRingDeep;
 double g_pinned_share = 1.0;
+bool g_adapter_layout = false;
 // Whether the fused experts' buffers apply: a streamed chunk of a pack the fused kernels cover.
 bool fused_ring() {
     if (!fused::enabled()) return false;
@@ -105,7 +107,8 @@ uint64_t gdn_set_bytes(size_t T, bool native_dense) {
     Alloc a; a.count_only = true; bool ok = true;
     a.take<uint16_t>(T * C, ok); a.take<uint16_t>(T * ZV, ok); a.take<float>(T * 2 * HV, ok); a.take<float>(T * HV, ok);
     a.take<float>(T * HV, ok); a.take<uint8_t>(gdn_work_bytes((int64_t) T, (int) HV), ok); a.take<uint16_t>(T * ZV, ok);
-    if (native_dense) a.take<uint16_t>(T * ZV, ok);   // the norm's rows for a native out projection
+    // the norm's rows for a native out projection, or for an adapter read's out projection delta
+    if (native_dense || g_adapter_layout) a.take<uint16_t>(T * ZV, ok);
     return a.used;
 }
 // the hyper-connection's rows kept between halves: the bottleneck, and with BF16 matrices the gated rows, the
@@ -220,7 +223,7 @@ float* grp_scales(uint8_t* grp_d) { return (float*) (grp_d + MMQ_GROUP * mmq_pla
 // MMQ in the same buffers, so each keeps MMQ's size for stream_all_min() - 1 tokens.  `src`: the layout streams experts
 // (Prefill::init got an ExpertSource; without one no chunk takes the streamed walk, so no chunk is fused).
 bool fused_layout(size_t T, bool src) {
-    return src && fused_ring() && mmq_plan().any && ring_slots(T) > STAGE && (int64_t) T >= stream_all_min();
+    return !g_adapter_layout && src && fused_ring() && mmq_plan().any && ring_slots(T) > STAGE && (int64_t) T >= stream_all_min();
 }
 // The MoE buffers MMQ and the fused path share: GU and H in floats, Xq and Hq in bytes.  Without `fused` (the
 // default): MMQ's, for T tokens.
@@ -268,7 +271,8 @@ bool fp4_fused_layout(size_t T, bool src) {
 // group above this cap (an expert has at most T rows); a chunk below FP4_MIN_TOKENS runs MMQ, which indexes them by
 // the layer's absolute row, so the cap also covers that chunk's rows.
 size_t group_rows_cap(size_t T) {
-    if (!(fp4_every_layer() && (int64_t) T >= FP4_MIN_TOKENS)) return T * K;
+    // (an adapter read's deltas and H rows are indexed by the layer's absolute row on every walk)
+    if (g_adapter_layout || !(fp4_every_layer() && (int64_t) T >= FP4_MIN_TOKENS)) return T * K;
     return std::min(T * K, std::max(T, (size_t) (FP4_MIN_TOKENS - 1) * K));
 }
 // The floats of Dm, the down products' rows.  The flat FP4 path's TMA down writes BF16 slot rows (T * K of N) and the
@@ -287,7 +291,11 @@ MoeBufs moe_bufs_mmq(size_t T, int64_t n_expert, bool fused, bool fp4_fused) {
         const size_t gr = group_rows_cap(T);
         const size_t grp_b = al256(fused::group_bytes((int64_t) (T * K), (int) n_expert)) +
                              al256(3 * (size_t) (n_expert + 1) * sizeof(int32_t));
-        const size_t gu_f = std::max<size_t>(qt * K * 2 * FF, (grp_b + 3) / 4);
+        size_t gu_f = std::max<size_t>(qt * K * 2 * FF, (grp_b + 3) / 4);
+        if (g_adapter_layout)   // an adapter read: the gate/up deltas after the tables (BF16, fp4_fused_delta), and a
+                                // group-walk FP4 chunk's FP32 ones
+            gu_f = std::max({gu_f, (grp_b + T * K * 2 * FF * sizeof(uint16_t) + 3) / 4,
+                             (size_t) std::min<int64_t>((int64_t) T, stream_all_min() - 1) * K * 2 * FF});
         const size_t h_f = std::max({qt * K * FF, gr * FF, (T * K * FF * sizeof(uint16_t) + 3) / 4});
         const size_t xq = std::max<size_t>(mmq::q8_bytes((int64_t) (qt * K), N), fp4_x_bytes(T, n_expert));
         const size_t hq_fused = al256(fp4::a4_bytes((int64_t) (T * K), FF, (int) n_expert)) +
@@ -348,6 +356,10 @@ Fp4Ptrs fp4_ptrs(void* xq, void* hq, int64_t T, int64_t /*n_expert*/) {
     p.rel = p.toh + (MMQ_GROUP + 1);
     return p;
 }
+uint16_t* fp4_fused_delta(void* gu, int64_t T, int64_t n_expert) {
+    return (uint16_t*) ((uint8_t*) gu + al256(fused::group_bytes(T * K, (int) n_expert)) +
+                        al256(3 * (size_t) (n_expert + 1) * sizeof(int32_t)));
+}
 Fp4FusedPtrs fp4_fused_ptrs(void* xq, void* hq, void* gu, int64_t T, int64_t n_expert) {
     Fp4FusedPtrs p;
     uint8_t* x = (uint8_t*) xq;
@@ -387,6 +399,7 @@ uint64_t moe_set_bytes(size_t T, int64_t n_expert, bool fused, bool fp4_fused) {
 bool Prefill::carve(size_t T, void* alloc) {
     Impl& m = *impl_;
     Alloc& o = *static_cast<Alloc*>(alloc);
+    m.layout_adapter = g_adapter_layout;
     const core::ModelGeometry& g = *m.g;
     core::SessionState& ss = *m.ss;
     bool ok = true;
@@ -450,7 +463,7 @@ bool Prefill::carve(size_t T, void* alloc) {
         m.qkv = a.take<uint16_t>(T * C, ok); m.z = a.take<uint16_t>(T * ZV, ok); m.ab = a.take<float>(T * 2 * HV, ok);
         m.gate = a.take<float>(T * HV, ok); m.beta = a.take<float>(T * HV, ok); m.gdn_work = a.take<uint8_t>(gdn_work_bytes((int64_t) T, (int) HV), ok);
         m.y = a.take<uint16_t>(T * ZV, ok);
-        if (m.g->native_dense) m.yn = a.take<uint16_t>(T * ZV, ok);
+        m.yn = m.g->native_dense || g_adapter_layout ? a.take<uint16_t>(T * ZV, ok) : nullptr;
         Alloc b;
         b.base = base; b.cap = region; b.owned = &m.owned;
         if (m.qsa_bf16) {
@@ -551,6 +564,26 @@ float* Prefill::Impl::mixed32(int64_t T, void* stream) {
 void Prefill::set_stream_all_min(int64_t tokens) { g_stream_all_min = tokens; }
 void Prefill::set_cpu_pool(kernels::cpu::ExpertPool* pool) { cpu_pool_ = pool; }
 void Prefill::set_cpu_share(double share) { impl_->cpu_share_now = std::max(0.0, std::min(share, 1.0)); }
+void Prefill::set_adapter_layout(bool on) { g_adapter_layout = on; }
+bool Prefill::adapter_layout() { return g_adapter_layout; }
+std::string Prefill::adapter_read_refusal() {
+    const auto& lay = basalt::kernels::cpu::expert_layout();
+    if (!lay.native) return "an adapter read needs a native expert pack";
+    const MmqPlan& mp = mmq_plan();
+    for (size_t l = 0; l < lay.fmt.size(); ++l) {
+        const bool mmq = mp.any && l < mp.layer.size() && mp.layer[l] != 0;
+        const bool mx8 = mp.mx8_any && l < mp.mx8.size() && mp.mx8[l] != 0;
+        if (!mmq || mx8)
+            return "an adapter read runs the routed experts on MMQ or FP4, and layer " + std::to_string(l) + "'s do not take it";
+    }
+    return {};
+}
+void Prefill::set_adapter_read(bool lora_on) {
+    Impl& m = *impl_;
+    m.lora_on = lora_on && lora::adapter().loaded();
+    m.adapter_read = m.lora_on;
+}
+bool Prefill::layout_is_adapter() const { return impl_->layout_adapter; }
 void Prefill::set_ring_depth(int slots) { g_ring_depth = std::max(STAGE + 1, std::min(slots, kPrefillRingDeep)); }
 int Prefill::ring_depth() const { return impl_->ring; }
 double Prefill::pinned_share() { return g_pinned_share; }

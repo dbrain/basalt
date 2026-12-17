@@ -35,6 +35,8 @@ struct GemmArgs {
     float cg, cu;             // FLAT SWIGLU: the softcaps (each applied when > 0)
     float swiglu_limit;       // FLAT SWIGLU: optional clamped SwiGLU limit (> 0: gate <= limit, up in [-limit, limit])
     int gelu;                 // FLAT SWIGLU: the tail-scaled GELU gate in place of the SwiGLU
+    const float* delta;       // SWIGLU (not FLAT): an adapter's gate/up deltas, rows of 2 half floats (null: none)
+    int64_t ld_delta;
 };
 
 // The weight row behind B tile row sr of block rb: 128 consecutive rows, or (SWIGLU) the block's 64 gate rows and the
@@ -101,6 +103,24 @@ __device__ __forceinline__ float swiglu_tail(float g, float u, float4 s) {
     float g1, u1, t, e, d, rc, q, p, h;
     asm("mul.rn.ftz.f32 %0, %1, %2;" : "=f"(g1) : "f"(g), "f"(s.x));
     asm("mul.rn.ftz.f32 %0, %1, %2;" : "=f"(u1) : "f"(u), "f"(s.y));
+    asm("mul.rn.ftz.f32 %0, %1, 0fBFB8AA3B;" : "=f"(t) : "f"(g1));
+    asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(e) : "f"(t));
+    asm("add.rn.ftz.f32 %0, %1, 0f3F800000;" : "=f"(d) : "f"(e));
+    asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(rc) : "f"(d));
+    asm("mul.rn.ftz.f32 %0, %1, %2;" : "=f"(q) : "f"(g1), "f"(rc));
+    asm("mul.rn.ftz.f32 %0, %1, %2;" : "=f"(p) : "f"(u1), "f"(q));
+    asm("mul.rn.ftz.f32 %0, %1, %2;" : "=f"(h) : "f"(s.z), "f"(p));
+    return h;
+}
+
+// swiglu_tail with an adapter's delta added to the tail-scaled gate and up values (lora::expert_swiglu's order on the
+// MMQ walk: g s_gate + dg, u s_up + du)
+__device__ __forceinline__ float swiglu_tail_d(float g, float u, float4 s, float dg, float du) {
+    float g1, u1, t, e, d, rc, q, p, h;
+    asm("mul.rn.ftz.f32 %0, %1, %2;" : "=f"(g1) : "f"(g), "f"(s.x));
+    asm("mul.rn.ftz.f32 %0, %1, %2;" : "=f"(u1) : "f"(u), "f"(s.y));
+    g1 += dg;
+    u1 += du;
     asm("mul.rn.ftz.f32 %0, %1, 0fBFB8AA3B;" : "=f"(t) : "f"(g1));
     asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(e) : "f"(t));
     asm("add.rn.ftz.f32 %0, %1, 0f3F800000;" : "=f"(d) : "f"(e));
@@ -315,11 +335,23 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
             } else if (SWIGLU) {
                 // the gate/up product's values as the plain product stores them, then mmq::swiglu's arithmetic
                 float* out = a.dst + (row0 + t) * a.ld_dst + rb * 64 + warp_n * 16 + 2 * tig;
+                if (a.delta != nullptr) {
+                    const float* dd = a.delta + (row0 + t) * a.ld_delta + rb * 64 + warp_n * 16 + 2 * tig;
 #pragma unroll
-                for (int r = 0; r < 2; ++r)
-                    *(float2*) (out + 8 * r) =
-                        make_float2(swiglu_tail(__fmul_rn(acc[mt][r][2 * h], g), __fmul_rn(acc[mt][r + 2][2 * h], g), tail),
-                                    swiglu_tail(__fmul_rn(acc[mt][r][2 * h + 1], g), __fmul_rn(acc[mt][r + 2][2 * h + 1], g), tail));
+                    for (int r = 0; r < 2; ++r) {
+                        const float2 dg = *(const float2*) (dd + 8 * r), du = *(const float2*) (dd + a.half + 8 * r);
+                        *(float2*) (out + 8 * r) = make_float2(
+                            swiglu_tail_d(__fmul_rn(acc[mt][r][2 * h], g), __fmul_rn(acc[mt][r + 2][2 * h], g), tail, dg.x, du.x),
+                            swiglu_tail_d(__fmul_rn(acc[mt][r][2 * h + 1], g), __fmul_rn(acc[mt][r + 2][2 * h + 1], g), tail,
+                                          dg.y, du.y));
+                    }
+                } else {
+#pragma unroll
+                    for (int r = 0; r < 2; ++r)
+                        *(float2*) (out + 8 * r) =
+                            make_float2(swiglu_tail(__fmul_rn(acc[mt][r][2 * h], g), __fmul_rn(acc[mt][r + 2][2 * h], g), tail),
+                                        swiglu_tail(__fmul_rn(acc[mt][r][2 * h + 1], g), __fmul_rn(acc[mt][r + 2][2 * h + 1], g), tail));
+                }
             } else {
                 float* out = a.dst + (row0 + t) * a.ld_dst + rb * kRowsPerBlock + warp_n * 32 + 2 * tig;
 #pragma unroll

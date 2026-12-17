@@ -110,6 +110,10 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
                 if (q2) j.act[r] = &m.cpu_actq[slot];
                 else j.nact[r] = m.cpu_nact.data() + slot * act_stride;
                 j.out[r] = m.cpu_rows + (size_t) (pr - r0c) * N;
+                if (m.lora_on) {   // the adapter's gate/up delta in, the SwiGLU rows out (Group::lora_begin)
+                    j.gu_add[r] = m.cpu_gu + (size_t) (pr - r0c) * 2 * FF;
+                    j.h_out[r] = m.cpu_h + (size_t) (pr - r0c) * FF;
+                }
             }
             m.cpu_jobs.push_back(j);
         }
@@ -120,6 +124,7 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
         }
         cpu_fut = std::async(std::launch::async, [&m = m, &cf, q2, inputs, &owner = owner, act_stride, per_fmts]() -> bool {
             const core::OnDevice od(m.device);
+            // an adapter read's gate/up deltas (Group::lora_begin) come down this stream ahead of the inputs
             if (cudaStreamSynchronize(m.cpu_s) != cudaSuccess) return false;
             // Each input may feed several jobs. Finish all quantization before any job writes back to cpu_rows.
             for (size_t i = 0; i < inputs; ++i) {

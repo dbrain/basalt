@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <chrono>
+#include <cstring>
 #include "basalt/platform/compiler.hpp"
 #include "basalt/platform/cpu.hpp"
 
@@ -666,7 +667,8 @@ void ExpertPool::native_gu_range(int e, int r0, int r1) {
     }
     float* ff[MAXT];
     for (int t = 0; t < j.nt; ++t) ff[t] = sb.ff[t];
-    native_gu_rows(jf, j.blob, j.nact, j.nt, ff, r0, r1);
+    if (j.gu_add[0] != nullptr) native_gu_rows_add(jf, j.blob, j.nact, j.nt, j.gu_add, ff, r0, r1);
+    else native_gu_rows(jf, j.blob, j.nact, j.nt, ff, r0, r1);
 }
 
 void ExpertPool::native_down_range(int e, int r0, int r1) {
@@ -718,9 +720,11 @@ void ExpertPool::native_quantize(int e) {
             return;
         }
     }
-    for (int t = 0; t < mjobs_[e].nt; ++t)
+    for (int t = 0; t < mjobs_[e].nt; ++t) {
+        if (mjobs_[e].h_out[t] != nullptr) std::memcpy(mjobs_[e].h_out[t], sb.ff[t], (size_t) jf.n_ff * sizeof(float));
         if (q2_native_kernels(jf.d_type) && jf.n_ff <= kActMaxWidth) act_quant_any(sb.ff[t], (int) jf.n_ff, sb.a2[t]);
         else native_quant_h(jf, sb.ff[t], sb.hq[t]);
+    }
 }
 
 int ExpertPool::set_active_workers(int k) {

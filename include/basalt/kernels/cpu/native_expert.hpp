@@ -87,6 +87,13 @@ constexpr bool native_scales_supported(int gu, int up, int down) noexcept {
 /// native_down_rows.
 void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* ff,
                     int r0, int r1);
+/// native_gu_rows with an addend before the SwiGLU: ff[t][r] = swiglu(g + add[t][r], u + add[t][n_ff + r]), g and u as
+/// there (an adapter's gate/up delta, in the products' scaled units).  The formats native_gu_add_supported takes.
+void native_gu_rows_add(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, const float* const* add,
+                        float* const* ff, int r0, int r1);
+/// Whether native_gu_rows_add takes this layer's format (gate and up of one type with a plain row dot: not EXL3, not
+/// Q2_0's own kernels).
+bool native_gu_add_supported(const NativeFmt& f);
 /// out[t][r] = down_r . hq[t] for rows r in [r0, r1) (NVFP4: times s_down).
 void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const* hq, int nt, float* const* out,
                       int r0, int r1);

@@ -109,6 +109,12 @@ bool Prefill::Run::finish() {
 bool Prefill::Run::Chunk::execute() {
     core::progress_at("reading the prompt (batched): preparing the chunk from token", p0);
     ++owner.stats_.chunks;
+    if (m.lora_on && T > lora::adapter().max_tokens()) {   // its scratch holds max_tokens rows of the down products
+        err = "prefill: an adapter read's chunk of " + std::to_string(T) + " rows is over --adapter-chunk (" +
+              std::to_string(lora::adapter().max_tokens()) + ")";
+        return false;
+    }
+    if (m.lora_on && !lora::adapter().begin_chunk(m.cs, err)) return false;
     if (!inputs()) return false;
     if (!start_stream()) return false;
     m.ahead_layer[0] = m.ahead_layer[1] = m.guess_layer = -1;

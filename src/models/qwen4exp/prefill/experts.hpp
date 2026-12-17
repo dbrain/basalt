@@ -19,6 +19,7 @@
 #include <future>
 
 namespace basalt::prefill {
+
 using namespace detail;
 
 struct Prefill::Run::Chunk::Experts {
@@ -144,6 +145,12 @@ struct Prefill::Run::Chunk::Experts::Group {
     bool compute_mx8(size_t j, const uint8_t* blob_dev, int slot);
     bool compute_mmq(size_t j, const uint8_t* blob_dev, int slot);
     bool compute_fp16(size_t j, const uint8_t* blob_dev, int slot);
+    /// An adapter read's routed deltas (Adapter::experts_*): the layer's gate/up down products before the CPU's experts
+    /// start (their rows' whole gate/up deltas go to the host for them) and before the walk, and the group order[j0..j]'s
+    /// SwiGLU with its up products (its tail scales in grp_scales), in place of mmq::swiglu.  The down step runs in
+    /// Experts::finish, before the combine, once the CPU's SwiGLU rows are back.
+    bool lora_begin();
+    bool lora_swiglu(size_t j0, size_t j);
     const uint8_t* resident_blob(size_t j);
     bool walk();
     void wait_issued(size_t k) { experts.wait_issued(k); }
@@ -223,8 +230,11 @@ struct Prefill::Run::Chunk::Experts::Group {
     int32_t* ids_h = grp_mapped ? m.grp_host : m.ids_host.data();
     int32_t* slot_h = grp_mapped ? m.grp_host + m.grp_tk : m.slot_host.data();
     int32_t* src_h = grp_mapped ? m.grp_host + 2 * m.grp_tk : m.src_host.data();
+    // (an adapter read: where the CPU's gate/up rows take the adapter's delta, native_gu_rows_add, in the layer's one format)
     const bool cpu_maybe = owner.cpu_pool_ != nullptr && !stream_all && m.src != nullptr && lay.native &&
-                           owner.next_ == nullptr && owner.stage_lb_ == 0;
+                           owner.next_ == nullptr && owner.stage_lb_ == 0 &&
+                           (!m.adapter_read || (!lay.has_per_expert(l) &&
+                                                basalt::kernels::cpu::native_gu_add_supported(lay.fmt[(size_t) l])));
     const bool pre_mmq = mmq_plan().any && mmq_plan().layer[(size_t) l];
     std::vector<char> on_peer;
     int64_t rows_local = T * K, rows_peer = 0;

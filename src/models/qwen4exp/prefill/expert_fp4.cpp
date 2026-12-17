@@ -7,6 +7,7 @@
 #include "basalt/models/qwen4exp/prefill/moe_fused.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/log.hpp"
+#include "basalt/models/qwen4exp/prefill/lora.hpp"
 #include <algorithm>
 
 namespace basalt::prefill {
@@ -27,6 +28,15 @@ bool Prefill::Run::Chunk::Experts::fp4_fused() {
     fp4::plan_blocks(off_dev, E, fp.tile_off, fp.blk_off, m.cs, fp.blk_gate);
     // the TMA down product leaves BF16 slot rows in Dm's region
     const bool tma = fp4::tma_fits((int) N, (int) FF);
+    // an adapter read: the routed rows' gate/up deltas for the gate/up product to add (and their down step at finish);
+    // only the TMA kernels take them
+    if (m.lora_on && !tma) {
+        err = "prefill: an adapter read's fused FP4 walk needs the TMA kernels at these widths";
+        return false;
+    }
+    uint16_t* const delta16 = m.lora_on ? fp4_fused_delta(m.GU, m.T, E) : nullptr;
+    if (m.lora_on && !lora::adapter().experts_begin_dev(l, off_dev, m.mixed_h, m.src_dev, delta16, T * K, m.cs, err))
+        return false;
     const auto& f = lay.fmt[(size_t) l];
     const size_t per = (size_t) std::min<int>(fp4::kMaxBatch, std::max(1, m.ring / 3));
     size_t k = seq_start[(size_t) l];
@@ -72,6 +82,12 @@ bool Prefill::Run::Chunk::Experts::fp4_fused() {
         b.dm = m.Dm;
         b.n_embd = (int) N; b.ff = (int) FF;
         if (tma) b.dm16 = reinterpret_cast<uint16_t*>(m.Dm);
+        b.delta16 = delta16;
+        if (m.lora_on) {   // the batch's tail scales, for the adapter's down step
+            int32_t ex[fp4::kMaxBatch];
+            for (int i = 0; i < b.n; ++i) ex[i] = e0 + i;
+            lora::adapter().experts_tails(b.blob, ex, b.n, b.tail_off, m.cs);
+        }
         if (k > k0) {
             wait_issued(k - 1);
             cudaStreamWaitEvent(m.cs, m.copied[(k - 1) % (size_t) m.ring], 0);
@@ -106,6 +122,13 @@ void Prefill::Run::Chunk::Experts::Group::fp4_flush() {
     fg.h = m.H; fg.dm = m.Dm;
     fg.n_embd = (int) N; fg.ff = (int) FF;
     fg.a4h = fp.a4h; fg.gsh = fp.gsh; fg.toh = fp.toh; fg.rel = fp.rel;
+    if (m.lora_on) {   // an adapter read: the gate/up deltas of lora_begin into the products, H kept by absolute row
+        fg.delta = m.GU;
+        fg.h = m.H + (size_t) m.bounds_host[fp4_j0] * FF;
+        int32_t ex[MMQ_GROUP];
+        for (int i = 0; i < fp4_n; ++i) ex[i] = order[fp4_j0 + (size_t) i];
+        lora::adapter().experts_tails(fp4_blob, ex, fp4_n, fg.tail_off, m.cs);
+    }
     fp4::run_group(fg, (int64_t) group_rows_cap((size_t) m.T), m.cs);
     if (gg_nslots > 0) {   // the blobs are read: give the ring slots back
         const int rel_slot = gg_slots[gg_nslots - 1];
