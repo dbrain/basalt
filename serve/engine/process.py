@@ -82,7 +82,8 @@ from serve.engine.process_lines import (AUTO_FLAGS, PreemptClock, conversation_f
                                         stamped_writer)
 from serve.engine.process_lines import request_err  # noqa: F401
 from serve.engine.process_lines import CKPT_KEY, LABELS_KEY, LABELS_OUT_KEY, label_line  # noqa: F401
-from serve.engine.process_lines import ADAPTER_KEY, HID_KEY, capture_keys, capture_of, hid_line  # noqa: F401
+from serve.engine.process_lines import (ADAPTER_KEY, CLEF_KEY, HID_KEY, capture_keys, capture_of,  # noqa: F401
+                                        clef_line, hid_line)
 from serve.engine.process_control import EngineControl
 from serve.engine.process_control import WakeEvent, _WAKE, _attach_wake  # noqa: F401
 from serve.engine.process_slots import EngineSlots
@@ -451,6 +452,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineT
         self._yielded = None                            # (slot, tokens read) of a read that gave way
         self._ctl_erred = False                         # the control lines ended on an ERR
         self._ctl_hid = None                            # a capture read's H line: {"n": rows, "width": floats a row}
+        self._ctl_clef = None                           # a clef read's J lines: per question, its option logits
         self.console = ConsoleLines()                   # this process's XSLOT and XMAP figures
         self.preempts = PreemptClock()                  # this process's slot-seconds preempted
         self.conversation_totals = None
