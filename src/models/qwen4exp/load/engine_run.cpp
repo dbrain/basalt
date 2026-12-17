@@ -461,8 +461,9 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     }
     // one card: the chunk size from which every expert streams follows the probed link (a second card keeps its own)
     if (!(o.peer_device >= 1 || split_mode) && main_link_gbps > 0.0) {
-        const int64_t sam = stream_all_min_for_gbps(main_link_gbps, basalt::prefill::Prefill::kStreamAllMinDefault,
-                                                    basalt::prefill::Prefill::kStreamAllMinCap);
+        int64_t sam = stream_all_min_for_gbps(main_link_gbps, basalt::prefill::Prefill::kStreamAllMinDefault,
+                                              basalt::prefill::Prefill::kStreamAllMinCap);
+        if (const auto v = (int64_t) basalt::core::exp_flag("stream_all_min", 0); v > 0) sam = v;
         basalt::prefill::Prefill::set_stream_all_min(sam);
         if (sam != basalt::prefill::Prefill::kStreamAllMinDefault)
             basalt::log::info("basalt generate", "prompt chunks stream every expert from %lld tokens on (%.1f GB/s link)",
