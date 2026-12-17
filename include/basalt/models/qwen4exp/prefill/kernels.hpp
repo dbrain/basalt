@@ -64,6 +64,17 @@ void hc_read(uint16_t* R, const uint16_t* bo, float* inj, const float* w_norm, c
 /// xq [T][D] with one scale xs[t] = amax / 448 (basalt/kernels/fp8_gemm.hpp's activation rows).
 void hc_read_f8(uint16_t* R, const uint16_t* bo, float* inj, const float* w_norm, const uint16_t* w_inj, float eps, float* rs,
                 uint8_t* xq, float* xs, int64_t T, void* stream, const HcCombine* cb = nullptr);
+/// The hc read for the matrices' hc8 copies (int8, one FP16 scale per 32 values of a row): hc_read without xn16, the
+/// normed rows' image as prefill/q8_gemm.hpp's activations - int8 codes xq [T][D] and one FP32 scale per 32 values at
+/// xs [D / 32][xs_ld] (q8::act_scales, xs_ld = q8::act_scale_ld(T)), q8::quantize's rounding of the FP32 normed rows.
+void hc_read_q8(uint16_t* R, const uint16_t* bo, float* inj, const float* w_norm, const uint16_t* w_inj, float eps,
+                float* rs, int8_t* xq, float* xs, int64_t xs_ld, int64_t T, void* stream, const HcCombine* cb = nullptr);
+/// gr_up_mix_q on an hc8 copy of w_up: the int8 codes wq [D][LR] with their FP16 block scales transposed, ws_t
+/// [LR / 32][ws_ld] (ws_ld >= D, a multiple of 4). Each 32-value block's exact int32 dot is scaled by its weight scale
+/// and the blocks summed in FP32 in k order, then times the token's scale; a token's bits do not depend on the chunk.
+void gr_up_mix_hc8(const float* lo, int8_t* lq, float* ls, const int8_t* wq, const uint16_t* ws_t, int64_t ws_ld,
+                   const uint16_t* R, const float* rs, const float* w_norm, float* mixed, uint16_t* mixed16,
+                   uint16_t* mixed_h, int64_t T, void* stream);
 /// The BF16 rows of n values in the first half of their FP32 allocation to FP32 in place (r_widen), and back (r_narrow).
 void r_widen(uint16_t* R, int64_t n, void* stream);
 void r_narrow(uint16_t* R, int64_t n, void* stream);

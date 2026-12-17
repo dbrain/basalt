@@ -645,6 +645,48 @@ void Gemm::bf16_multi(const uint16_t* X, const BF16Seg* segs, int n, int64_t T, 
     }
 }
 
+namespace {
+// an hc8 copy's row-major scales [rows][srow] (nb of them used) as the transposed plane [nb][ld], rows past the copy's zero
+__global__ void hc8_scales_t_kernel(const uint16_t* __restrict__ s, int64_t rows, int64_t nb, int64_t srow, int64_t ld,
+                                    uint16_t* __restrict__ dst) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= nb * ld) return;
+    const int64_t kb = i / ld, r = i - kb * ld;
+    dst[i] = r < rows ? s[r * srow + kb] : (uint16_t) 0;
+}
+}  // namespace
+
+bool Gemm::hc8_scales_fit(const basalt::kernels::Hc8View& v) const {
+    const size_t half = ((size_t) scratch_elems_ / 2) & ~size_t(7);   // elements, 16-byte aligned slots
+    return v.cols % 32 == 0 && v.rows > 0 && scratch_ != nullptr &&
+           (size_t) (v.cols / 32) * (size_t) prefill::q8::scale_plane_ld(v.rows) <= half;
+}
+
+bool Gemm::hc8_q8_fits(const basalt::kernels::Hc8View& v, int64_t T) const {
+    return v.rows % 2 == 0 && v.cols % 64 == 0 && ((uintptr_t) v.q & 15) == 0 && q8_act_fits(T, v.cols) && hc8_scales_fit(v);
+}
+
+const uint16_t* Gemm::hc8_scales_t(const basalt::kernels::Hc8View& v, int slot) {
+    if (!hc8_scales_fit(v) || slot < 0 || slot > 1) return nullptr;
+    const int64_t nb = v.cols / 32, ld = prefill::q8::scale_plane_ld(v.rows);
+    const size_t half = ((size_t) scratch_elems_ / 2) & ~size_t(7);
+    uint16_t* dst = scratch_ + (size_t) slot * half;
+    const int64_t n = nb * ld;
+    hc8_scales_t_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream_>>>(v.s, v.rows, nb, v.srow, ld, dst);
+    return dst;
+}
+
+void Gemm::hc8_q8(const basalt::kernels::Hc8View& v, float* Y, int64_t T) {
+    if (T <= 0) return;
+    if (!hc8_q8_fits(v, T)) {
+        basalt::log::error("basalt", "prefill gemm: an 8-bit copy of %d x %d does not fit the q8 product of %lld rows", v.rows,
+                           v.cols, (long long) T);
+        std::exit(1);
+    }
+    const prefill::q8::Segment sg{v.q, v.rows, hc8_scales_t(v, 0), Y, v.rows};
+    prefill::q8::gemm_segmented(&sg, 1, v.cols, i8_act_, T, prefill::q8::Epilogue::Store, stream_);
+}
+
 const uint16_t* Gemm::bf16_rows(const uint16_t* W, int64_t N, int64_t K) {
     basalt::kernels::Hc8View v;
     if (!basalt::kernels::hc8_view(W, v) || !v.owned) return W;

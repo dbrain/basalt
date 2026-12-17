@@ -6,6 +6,7 @@
 #include "basalt/core/progress.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/kernels/cvec.hpp"
+#include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include "basalt/prefill/i8_gemm.hpp"
 #include <algorithm>
@@ -21,6 +22,17 @@ static bool hc_read_ok(const core::WeightRef* wn, const core::WeightRef* wi, con
         return true;
     err = "prefill: " + name + " (with its norm) is not a resident, aligned BF16 tensor of the hc inject shape";
     return false;
+}
+
+// A half's hc down and up matrices held only as hc8 copies (one card drops the BF16 matrices at load), at shapes the
+// int8 products take with the buffers bound for T rows: the read rounds the normed rows per 32 values for the down
+// product on the int8 tensor cores (prefill/q8_gemm.hpp), and the up product runs fused with the mix on its codes and
+// block scales, in place of dequantizing both to BF16 for cuBLAS every chunk.
+static bool hc8_pair(const Gemm& gm, const core::WeightRef* wd, const core::WeightRef* wu, int64_t T,
+                     basalt::kernels::Hc8View& vd, basalt::kernels::Hc8View& vu) {
+    if (wd->fp8_scales != nullptr || wd->i8 != nullptr || wu->fp8_scales != nullptr || wu->i8 != nullptr) return false;
+    return basalt::kernels::hc8_view(wd->data, vd) && vd.owned && basalt::kernels::hc8_view(wu->data, vu) && vu.owned &&
+           vd.rows == LR && vd.cols == D && vu.rows == D && vu.cols == LR && gm.hc8_q8_fits(vd, T) && gm.hc8_scales_fit(vu);
 }
 
 // a QSA layer's attention half reads only the FP16 rows when its five projections all run int8 (qsa.cpp's dense_proj)
@@ -85,12 +97,17 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
                   " are not both FP8 rows (hc_fp8), both int8 copies (dense_i8) or both BF16";
             return false;
         }
+        basalt::kernels::Hc8View vd, vu;
+        const bool h8 = bf && hc8_pair(m.gemm, wd, wu, T, vd, vu);   // the BF16 form's hc8 copies on the int8 cores
         // the hc read (hc_read): the row scales, this half's injection logits, and the normed rows' int8 (FP8) image for
         // the hc down product (BF16 matrices: their BF16 image)
         if (!normed) {
             if (f8)
                 hc_read_f8(m.Rb, nullptr, m.inj, (const float*) wn->data, (const uint16_t*) wi->data, EPS, m.grs,
                            (uint8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, D), T, m.cs);
+            else if (h8)
+                hc_read_q8(m.Rb, nullptr, m.inj, (const float*) wn->data, (const uint16_t*) wi->data, EPS, m.grs,
+                           (int8_t*) m.gemm.i8_plane(), q8::act_scales(m.gemm.i8_plane(), T, D), q8::act_scale_ld(T), T, m.cs);
             else if (bf)
                 hc_read(m.Rb, nullptr, m.inj, (const float*) wn->data, (const uint16_t*) wi->data, EPS, m.grs, m.xn16,
                         nullptr, nullptr, T, m.cs);
@@ -109,6 +126,8 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
             fg.k = (int) D;
             fg.tokens = (int) T;
             basalt::kernels::fp8_a8_gemm_f32(fg, m.lo, m.cs);
+        } else if (h8) {
+            m.gemm.hc8_q8(vd, m.lo, T);
         } else if (bf) {
             if (!bf16_proj(m.gemm, wd, m.xn16, m.lo, T, sd, err)) return false;
             gr_silu(m.lo, m.lo16, T, m.cs);
@@ -129,7 +148,11 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         float* mixed32 = tap < 0 ? nullptr : m.mixed;
         m.mixed32_ok = mixed32 != nullptr;
         uint16_t* const mixed_bf = half == 0 && core::is_qsa_layer(g, l) && qsa_reads_fp16_only(v) ? nullptr : m.mixed_bf;
-        if (bf)
+        if (h8)
+            gr_up_mix_hc8(m.lo, (int8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, LR), vu.q,
+                          m.gemm.hc8_scales_t(vu, 1), q8::scale_plane_ld(vu.rows), m.Rb, m.grs, (const float*) wn->data,
+                          mixed32, mixed_bf, m.mixed_h, T, m.cs);
+        else if (bf)
             up_mix(m.gemm, (const uint16_t*) wu->data, m.lo16, m.gated, (const uint16_t*) m.Rb, m.grs,
                    (const float*) wn->data, mixed32, mixed_bf, m.mixed_h, T, m.cs);
         else if (f8)
@@ -162,14 +185,19 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
             const core::LayerView vn(*m.wt, nl);
             const char* pn = half == 0 ? "hc_ffn_" : "hc_attn_";
             const std::string nn = std::string(pn) + "norm.weight", nd = std::string(pn) + "down.weight",
-                              ni = std::string(pn) + "inject.weight";
+                              ni = std::string(pn) + "inject.weight", nu = std::string(pn) + "up.weight";
             const core::WeightRef *wnn = need(vn, nn.c_str(), err), *wdn = need(vn, nd.c_str(), err),
-                                  *win = need(vn, ni.c_str(), err);
-            if (!wnn || !wdn || !win || !hc_read_ok(wnn, win, ni, err)) return false;
+                                  *win = need(vn, ni.c_str(), err), *wun = need(vn, nu.c_str(), err);
+            if (!wnn || !wdn || !win || !wun || !hc_read_ok(wnn, win, ni, err)) return false;
+            basalt::kernels::Hc8View vdn, vun;
             if (wdn->fp8_scales != nullptr)
                 hc_read_f8(m.Rb, m.bo, m.inj, (const float*) wnn->data, (const uint16_t*) win->data, EPS, m.grs,
                            (uint8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, D), T, m.cs,
                            m.comb.Dm != nullptr ? &m.comb : nullptr);
+            else if (hc8_pair(m.gemm, wdn, wun, T, vdn, vun))   // their hc8 copies: the normed rows rounded per 32 values
+                hc_read_q8(m.Rb, m.bo, m.inj, (const float*) wnn->data, (const uint16_t*) win->data, EPS, m.grs,
+                           (int8_t*) m.gemm.i8_plane(), q8::act_scales(m.gemm.i8_plane(), T, D), q8::act_scale_ld(T), T,
+                           m.cs, m.comb.Dm != nullptr ? &m.comb : nullptr);
             else if (wdn->i8 == nullptr)   // BF16 matrices: the BF16 image of the normed rows
                 hc_read(m.Rb, m.bo, m.inj, (const float*) wnn->data, (const uint16_t*) win->data, EPS, m.grs, m.xn16,
                         nullptr, nullptr, T, m.cs, m.comb.Dm != nullptr ? &m.comb : nullptr);
@@ -203,7 +231,9 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
                     const int64_t off = (T - nt) * D;
                     uint16_t* rb = m.Rb + off;
                     const bool f8 = hd->fp8_scales != nullptr;
-                    const bool bf = !f8 && hd->i8 == nullptr;
+                    basalt::kernels::Hc8View vdo, vuo;
+                    const bool h8 = hc8_pair(m.gemm, hd, hu, nt, vdo, vuo);
+                    const bool bf = !f8 && !h8 && hd->i8 == nullptr;
                     // a pack with int8 or FP8 layer hc but BF16 output_hc has no bf16 scratch (g.hc_bf16 is false)
                     if (bf && !output_hc_bf16_scratch(m.xn16, m.lo16, m.gated)) {
                         err = "prefill: the drafter's last-layer tap needs the BF16 hc scratch, which a pack with int8 or FP8 hc matrices and BF16 output_hc does not have";
@@ -213,6 +243,10 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
                     if (f8)
                         hc_read_f8(rb, nullptr, m.inj, (const float*) hn->data, m.mixed_bf, EPS, m.grs,
                                    (uint8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), nt, D), nt, m.cs);
+                    else if (h8)
+                        hc_read_q8(rb, nullptr, m.inj, (const float*) hn->data, m.mixed_bf, EPS, m.grs,
+                                   (int8_t*) m.gemm.i8_plane(), q8::act_scales(m.gemm.i8_plane(), nt, D), q8::act_scale_ld(nt),
+                                   nt, m.cs);
                     else if (bf)
                         hc_read(rb, nullptr, m.inj, (const float*) hn->data, m.mixed_bf, EPS, m.grs, m.xn16,
                                 nullptr, nullptr, nt, m.cs);
@@ -230,6 +264,8 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
                         fg.k = (int) D;
                         fg.tokens = (int) nt;
                         basalt::kernels::fp8_a8_gemm_f32(fg, m.lo, m.cs);
+                    } else if (h8) {
+                        m.gemm.hc8_q8(vdo, m.lo, nt);
                     } else if (bf) {
                         down_ok = bf16_proj(m.gemm, hd, m.xn16, m.lo, nt, "output_hc_down.weight", err);
                         if (down_ok) gr_silu(m.lo, m.lo16, nt, m.cs);
@@ -239,7 +275,12 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
                     }
                     if (down_ok) {
                         float* mx = m.mixed + (T - nt) * N;
-                        if (bf)
+                        if (h8)
+                            gr_up_mix_hc8(m.lo, (int8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), nt, LR), vuo.q,
+                                          m.gemm.hc8_scales_t(vuo, 1), q8::scale_plane_ld(vuo.rows), rb, m.grs,
+                                          (const float*) hn->data, mx, m.mixed_bf + (T - nt) * N, m.mixed_h + (T - nt) * N, nt,
+                                          m.cs);
+                        else if (bf)
                             up_mix(m.gemm, (const uint16_t*) hu->data, m.lo16, m.gated, (const uint16_t*) rb, m.grs,
                                    (const float*) hn->data, mx, m.mixed_bf + (T - nt) * N, m.mixed_h + (T - nt) * N, nt, m.cs);
                         else if (f8)
