@@ -48,6 +48,10 @@ struct ExpertJobMulti {
     const void* nact[MAXT] = {};
     /// optional per-job format override for v8 per-expert layers (falls back to batch format when null).
     const NativeFmt* fmt = nullptr;
+    /// A native layer's adapter (native_gu_rows_add): per token, 2 n_ff values added to the gate and up products before
+    /// the SwiGLU, and where its SwiGLU rows (n_ff floats) are copied for the down delta.  Null: none.
+    const float* gu_add[MAXT] = {};
+    float* h_out[MAXT] = {};
 };
 
 /// How worker threads are allocated across physical/logical CPU cores.  `All` uses every core and is the default; the

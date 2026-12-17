@@ -38,6 +38,13 @@ void gdn_recurrence_bf16(float* state, float* history, const uint16_t* qkv, cons
                          void* stream, GdnGate act, uint8_t* y8, float* y8_scale, uint16_t* yn16 = nullptr,
                          float* rowmax = nullptr, int v_heads = 48, int8_t* yq = nullptr, float* yq_scale = nullptr);
 
+/// The closing norm alone, again, over what gdn_recurrence_bf16 left: rmsnorm(y) * gamma * act(z) of its BF16 output y
+/// before the norm and the BF16 z rows, rounded to BF16 (yn16, [T][v_heads * 128]) - the bits its yn16 output has.  For a
+/// caller that needs these rows besides the int8 plane or E4M3 codes the recurrence wrote (an adapter read's out
+/// projection delta).
+void gdn_out_norm_bf16(const uint16_t* z, const float* gamma, float eps, const void* y, uint16_t* yn16, int64_t T,
+                       void* stream, GdnGate act, int v_heads = 48);
+
 /// Loads this file's kernels now (their first launch otherwise loads them, milliseconds, inside the first prompt).
 void gdn_prompt_warm();
 }  // namespace basalt::kernels

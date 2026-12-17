@@ -105,9 +105,19 @@ struct Prefill::Impl {
     std::vector<char> cpu_need;
     cudaStream_t cpu_s = nullptr;
     cudaEvent_t cpu_ev_in = nullptr, cpu_ev_x = nullptr, cpu_gev[2] = {};
+    // an adapter read's CPU rows: their gate/up deltas from the card (2 FF floats a row) and their SwiGLU rows back (FF),
+    // page-locked, cpu_lora_n rows; cpu_ev_gu: the deltas are on the host
+    float *cpu_gu = nullptr, *cpu_h = nullptr;
+    size_t cpu_lora_n = 0;
+    cudaEvent_t cpu_ev_gu_in = nullptr, cpu_ev_gu = nullptr;
     // The share of the streamed experts the CPU computes. Fixed, not timing-driven: the CPU and the GPU round
     // differently, so a share that moved with timing would change the output from run to run.
     double cpu_share_now = 0.6;
+    // An adapter read (set_adapter_read): the routed experts on the walks that take the deltas, on this card and its CPU
+    // share alone; `lora_on`: the adapter's deltas added
+    bool adapter_read = false, lora_on = false;
+    // the layout carve() made last was an adapter read's (Prefill::layout_is_adapter)
+    bool layout_adapter = false;
     // The grouping tables in mapped pinned memory, [ids | slot | src] of T_max * K each, then the MMQ bounds: kernels
     // read and write them in place.  A cudaMemcpyAsync of them queues behind the expert blobs the copy stream already
     // holds (up to `ring` of them), and the GPU idles meanwhile.

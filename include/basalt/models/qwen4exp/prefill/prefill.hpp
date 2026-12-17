@@ -190,6 +190,31 @@ public:
     /// for the run, so the output does not depend on timing.
     void set_cpu_share(double share);
 
+    /// The next runs are an adapter read (until set off again): the loaded LoRA adapter's deltas (prefill/lora.hpp) go
+    /// into the projections.  The routed experts run on this card and its CPU share alone (no peer), on the walks that
+    /// take the deltas: MMQ below FP4_MIN_TOKENS, the FP4 group walk, and the fused FP4 walk of a streamed chunk.  A
+    /// layout for such a read: set_adapter_layout.
+    void set_adapter_read(bool lora);
+    /// Layouts made while this is on (`relayout`, `bytes_needed`, `layout_fits`) are an adapter read's: every routed
+    /// row's gate/up and H rows by absolute row (the deltas are indexed so), no non-native fused ring, and the GDN norm's
+    /// BF16 rows.  On only around such a read's loan; a layout made under it must be laid out again before another read.
+    static void set_adapter_layout(bool on);
+    static bool adapter_layout();
+    /// Whether this prompt path's current layout was made under set_adapter_layout (a loan that compares only the chunk
+    /// and the slots must lay out again when this differs from adapter_layout()).
+    bool layout_is_adapter() const;
+    /// set_adapter_layout for a scope: the flag as it was comes back at the scope's end.
+    struct AdapterLayoutScope {
+        explicit AdapterLayoutScope(bool on) : was(adapter_layout()) { set_adapter_layout(on); }
+        ~AdapterLayoutScope() { set_adapter_layout(was); }
+        AdapterLayoutScope(const AdapterLayoutScope&) = delete;
+        AdapterLayoutScope& operator=(const AdapterLayoutScope&) = delete;
+        bool was;
+    };
+    /// Why an adapter read cannot run on this pack (a layer's routed experts not on MMQ: the FP16 fallback, MXFP8, a
+    /// non-native layout), empty when it can.  Checked before any kernel of such a read runs.
+    static std::string adapter_read_refusal();
+
     /// Called after every chunk with the chunk's final multi-stream residual rows (device,
     /// T x hc*n_embd, valid until the next chunk) and the chunk's first position; the MTP draft layer builds its
     /// K/V from them.  The prefill stream is synchronized before the call.
