@@ -330,6 +330,15 @@ private:
     void set_cvec() override { rt_.session().set_control_vector(want_cvec); }
     bool checkpoint_mount(const ConvCheckpoint& c) override;
     Flow set_sampling() override;
+    // Where a parked conversation's tokens part from this prompt, far enough past what is reused: other prompts that share
+    // that start are likely, so the read ends a chunk and takes a checkpoint there (--prompt-cache-stride).
+    void limit_parts() override {
+        branch_at_ = -1;
+        last_check_ = resume;
+        if (runtime_.o.prompt_cache <= 0 || runtime_.o.prompt_cache_stride <= 0 || ppl != nullptr) return;
+        const int64_t shared = runtime_.conversations->shared_start(ids32);
+        if (shared - resume >= kBranchMin && n - 1 - shared >= kBranchMin / 2) branch_at_ = shared;
+    }
     Flow read_to(int64_t to) override;
     Flow read_windows(int64_t to, int fw);
     basalt::model::Result read_beside(basalt::model::PrefillRequest& pr, bool& failed);
@@ -370,6 +379,9 @@ private:
     bool refused_ = false;   // the last window was refused (Status::Refused): the request ends, the engine serves on
     size_t next_block_ = 0;
     double live_ms_ = -1e9;
+    static constexpr int64_t kBranchMin = 1024;
+    int64_t branch_at_ = -1;    // a checkpoint where a parked conversation parts from this prompt
+    int64_t last_check_ = 0;    // the last position a checkpoint of this read was taken at
 };
 
 }  // namespace basalt::program::serve

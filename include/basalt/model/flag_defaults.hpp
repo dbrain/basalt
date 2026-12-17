@@ -12,6 +12,7 @@ inline constexpr double ple_delay_us = 0.0;
 inline constexpr int64_t kv_resident = 0;
 inline constexpr int64_t mtp_window = 32768;
 inline constexpr int64_t prompt_cache_root = 2048;
+inline constexpr int64_t prompt_cache_stride = 0;
 inline constexpr int stall_seconds = 60;
 inline constexpr int64_t max_new = 16;
 inline constexpr int64_t max_context = 8192;

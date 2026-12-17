@@ -15,6 +15,7 @@
 //   5. the policy is pure: the same stamps, the same victim;
 //   6. a pool shared by every chain: sized by its bytes, never past what the chains can hold, and its victim the least
 //      recently used checkpoint across the chains, a chain's root only when nothing else is left.
+#include "basalt/model/prefill_yield.hpp"
 #include "basalt/program/conv_cache.hpp"
 
 #include <cstdint>
@@ -53,6 +54,34 @@ int run_conv_cache_test() {
         const std::vector<uint64_t> stamped = {1, 8, 3, 4, 5, 6, 7};
         check(eviction_victim(stamped.data(), stamped.size(), 6) == 2,
               "after a mount, the rotation takes the next least recently used leaf");
+    }
+    {   // the stride's checkpoints: the root and the newest stay, turn ends are never thinned, the far past gets sparse
+        using basalt::program::conv_cache::stride_victim;
+        std::vector<int64_t> len;
+        std::vector<uint8_t> per;
+        for (int i = 1; i <= 64; ++i) {
+            len.push_back(i * 8192);
+            per.push_back(i != 1 && i != 40);
+            if (len.size() <= 12) continue;
+            const size_t v = stride_victim(len.data(), per.data(), len.size());
+            check(v > 0 && v + 1 < len.size() && per[v], "a stride checkpoint between root and newest leaves");
+            len.erase(len.begin() + (std::ptrdiff_t) v);
+            per.erase(per.begin() + (std::ptrdiff_t) v);
+        }
+        check(len.front() == 8192 && len.back() == 64 * 8192, "root and newest are kept");
+        bool turn = false;
+        for (const int64_t l : len) turn = turn || l == 40 * 8192;
+        check(turn, "a turn's checkpoint is not thinned");
+        check(len[len.size() - 1] - len[len.size() - 3] < len[2] - len[0], "the far past is sparser than the end");
+        const std::vector<int64_t> l2 = {1, 2, 3};
+        const std::vector<uint8_t> none = {0, 0, 0};
+        check(stride_victim(l2.data(), none.data(), 3) == 3, "no stride checkpoint: nothing to thin");
+    }
+    {   // a chunk ends at the cut, the rest of the partition stays
+        using basalt::model::prefill_chunk_rows_at;
+        check(prefill_chunk_rows_at(0, 100, 40, 0) == 40 && prefill_chunk_rows_at(80, 100, 40, 0) == 20, "chunks without a cut");
+        check(prefill_chunk_rows_at(40, 100, 40, 50) == 10 && prefill_chunk_rows_at(50, 100, 40, 50) == 40, "a chunk ends at the cut");
+        check(prefill_chunk_rows_at(0, 100, 40, 40) == 40, "a cut on an edge changes nothing");
     }
     {
         const std::vector<uint64_t> stamps = {1, 90, 91, 92};

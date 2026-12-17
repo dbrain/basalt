@@ -98,6 +98,9 @@ eos-ids.doc = {binary = "engine", default = "the pack's", text = "The end-of-tur
 prompt-cache-root.flag = {value = "N", type = "i64", min = 0, default = 2048}
 prompt-cache-root.help = "--serve: checkpoint a prompt's first turn boundary when it is at least N tokens\nlong (default {default}, 0 = never)"
 prompt-cache-root.doc = {type = "tokens", default = "2048 (`0` = never)", text = "Checkpoint the end of the system prompt when it is at least this long."}
+prompt-cache-stride.flag = {value = "N", type = "i64", min = 0, default = 0}
+prompt-cache-stride.help = "--serve: a checkpoint about every N tokens inside a long prompt read, and one where\na parked conversation parts from the prompt (default {default} = off)"
+prompt-cache-stride.doc = {type = "tokens", default = "0 (off)", text = "A checkpoint about every N tokens inside a long prompt read, and one where a parked conversation parts from the prompt."}
 stall-seconds.flag = {value = "N", type = "int", default = 60}
 stall-seconds.help = "--serve: end the engine when a request's heartbeat stops for N s and restart it,\nrather than leave a stuck kernel holding the GPU (default {default}, 0 = never).  A\nprompt layer reading experts from the SSD can take longer than a decode step"
 stall-seconds.doc = {type = "seconds", default = "60 (`0` = never)", text = "End the engine when a served request's heartbeat (a token, a prompt chunk, a verify window) stops for this long, so the server starts it again instead of a stuck kernel holding the GPU. Raise it on a pack whose prompt layers read experts from the SSD: such a layer can take longer than a decode step, and at the default it is ended mid-read (#1076)."}

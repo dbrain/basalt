@@ -182,6 +182,10 @@ struct PrefillRequest {
     int next_n = 0;                      ///< count of tokens at next_tokens (0: none)
     const PrefillImageSpan* images = nullptr; ///< optional: sorted image blocks inside [pos, pos + n_tokens)
     int n_images = 0;                    ///< count of image blocks in `images`
+    /// Optional: called between two chunks with the tokens of this request queued so far. The session's running state there may
+    /// be saved in the order of its stream; false fails the read. A model without chunk edges never calls it.
+    std::function<bool(int)> edge;
+    int cut = 0;                         ///< a chunk ends after this many tokens, 0 for none (a model without `edge` may ignore it)
 };
 
 /// Model-owned per-conversation state (recurrent state, KV, windows).
