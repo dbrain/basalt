@@ -126,6 +126,7 @@
     "stop-eos": {"type": "boolean", "description": "Stop at an end-of-turn token."},
     "eos-ids": {"type": ["string", "number"], "description": "The end-of-turn tokens."},
     "prompt-cache-root": {"type": ["string", "number"], "description": "Checkpoint the end of the system prompt when it is at least this long."},
+    "prompt-cache-stride": {"type": ["string", "number"], "description": "A checkpoint about every N tokens inside a long prompt read, and one where a parked conversation parts from the prompt."},
     "stall-seconds": {"type": ["string", "number"], "description": "End the engine when a served request's heartbeat (a token, a prompt chunk, a verify window) stops for this long, so the server starts it again instead of a stuck kernel holding the GPU. Raise it on a pack whose prompt layers read experts from the SSD: such a layer can take longer than a decode step, and at the default it is ended mid-read (#1076)."},
     "max-new": {"type": ["string", "number"], "description": "Tokens to generate."},
     "max-context": {"type": ["string", "number"], "description": "Longest context. Every slot reaches it. The KV cache grows with it."},

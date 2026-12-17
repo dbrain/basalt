@@ -224,6 +224,7 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
         o.conversation_cache_eviction = text == "lru" ? CommonOptions::ConversationEviction::Lru : CommonOptions::ConversationEviction::Value;
         break;
     case Flag::prompt_cache_root: o.prompt_cache_root = v.number; break;
+    case Flag::prompt_cache_stride: o.prompt_cache_stride = v.number; break;
     case Flag::stall_seconds: o.stall_seconds = (int) v.number; break;
     case Flag::turn_token: o.turn_token = v.number; o.turn_token_given = true; break;
     case Flag::tail_role_token: o.tail_role_token = v.number; break;

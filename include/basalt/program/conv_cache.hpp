@@ -43,6 +43,20 @@ inline size_t eviction_victim(const uint64_t* stamps, size_t n, int64_t cap) {
     return v;
 }
 
+/// The stride checkpoint to drop from a chain over its cap: the one whose loss leaves the smallest gap for its distance from
+/// the chain's end, so what stays gets sparser towards the start (a fork near the end rereads little, a fork far back more).
+/// `lengths` ascend; the first and the last item are kept.  `n` when there is none to drop.
+inline size_t stride_victim(const int64_t* lengths, const uint8_t* periodic, size_t n) {
+    size_t v = n;
+    double best = 0;
+    for (size_t i = 1; i + 1 < n; ++i) {
+        if (!periodic[i]) continue;
+        const double gap = (double) (lengths[i + 1] - lengths[i - 1]) / (double) (lengths[n - 1] - lengths[i] + 8192);
+        if (v == n || gap < best) v = i, best = gap;
+    }
+    return v;
+}
+
 /// The checkpoints a batch slot keeps between its requests: its shortest (the system prompt, which other chats share)
 /// and its two latest turn ends.  A client's side request between two turns of a chat (a guess at the user's next
 /// message, sent with the chat so far) continues the conversation on a branch the next turn does not take: its turn end

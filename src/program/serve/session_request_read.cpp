@@ -272,6 +272,15 @@ Flow SessionRequest::read_to(int64_t to) {
                 progress_line("PL", base + k);
             };
             pr.stop = [this] { return runtime_.halted(); };
+            if (const int64_t stride = runtime_.o.prompt_cache_stride; stride > 0 && runtime_.o.prompt_cache > 0 && ppl == nullptr) {
+                if (branch_at_ > at && branch_at_ < end) pr.cut = (int) (branch_at_ - at);
+                pr.edge = [this, base, stride](int k) {
+                    const int64_t to = base + k;
+                    if (to != branch_at_ && to - last_check_ < stride / 2) return true;
+                    last_check_ = to;
+                    return rt_.checkpoint_at(to, to == branch_at_ ? ConvCheckpoint::kTurnEnd : ConvCheckpoint::kPeriodic, ids);
+                };
+            }
             basalt::model::PrefillYield give_way;
             pr.chunk_rows = (int) resumed_chunk;
             if (can_yield) {
