@@ -10,6 +10,7 @@ namespace basalt::program::serve {
 
 Flow Request::parse() {
     runtime_.stop_req.store(false);   // a STOP that arrived between requests is stale
+    runtime_.yield_req.store(false);
     runtime_.ram_stop.store(false);
     runtime_.err.clear();
     if (!parse_begin()) { std::printf("ERR %s\n", runtime_.err.c_str()); return Flow::error; }   // (batch windows swap the draft K/V)
