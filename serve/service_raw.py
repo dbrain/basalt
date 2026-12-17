@@ -12,7 +12,7 @@ from typing import Iterator
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.prompt import PromptText
 from serve.util.text import Detokenizer, StopMatcher, stop_strings
-from serve.service_core import (KEEPALIVE_S, KV_GROW_ERR, QUEUE_BEAT_S, RATE_SAMPLES, done_line, pass_effective,
+from serve.service_core import (concurrent, KEEPALIVE_S, KV_GROW_ERR, QUEUE_BEAT_S, RATE_SAMPLES, done_line, pass_effective,
                                 prompt_tokens_seen, request_timings)
 
 
@@ -27,7 +27,7 @@ class ServiceRaw:
         completion_tokens, prompt_tokens, reused, timings).  `text` may be a PromptText (the engine tokenizes)
         or a list of ids.  The server's sampling defaults fill the fields the request leaves out, as on the chat path."""
         sampling = self.with_defaults(sampling)
-        par = bool(getattr(self.engine, "batch", 0))
+        par = concurrent(self.engine)
         st = {} if par else self.status
         rate = collections.deque(maxlen=RATE_SAMPLES) if par else self.rate
         wait_key = object()

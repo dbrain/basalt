@@ -280,7 +280,9 @@ class EngineControl:
             raise EngineDied("the engine is not running")
         timeout = self.ENC_TIMEOUT_S if timeout is None else timeout
         have_ctl = False
-        if self.batch:
+        if self.turns is not None:
+            have_ctl = self._take_turn_now()
+        elif self.batch:
             turn = self._take_control(threading.Event(), 1)
             try:
                 while True:
@@ -312,7 +314,11 @@ class EngineControl:
             return got
         finally:
             if have_ctl:
-                self._release_control()
+                if self.turns is not None:   # a turn took the lock itself (_take_turn_now), not _take_control
+                    self.ctl.release()
+                    self.turns.done(self._encode_job)
+                else:
+                    self._release_control()
 
     def _wlock(self) -> threading.Lock:
         """The lock serializing writes, flushes and closes on `self.proc.stdin` (also for bare test instances)."""
@@ -339,7 +345,7 @@ class EngineControl:
         self._kill_silent(proc)
         return EngineSilent(f"{what}; the server ended the engine")
 
-    def _control(self, cancel, on_token, stop_when=None, idle=None, stop_soon=None, prompt_len=0):
+    def _control(self, cancel, on_token, stop_when=None, idle=None, stop_soon=None, prompt_len=0, tick=None):
         """Read the control lines of a GEN/BGEN, yielding None as heartbeat and False per token (on_token gets the id).
         Ends at DONE (solo) or BADM; `stop_when()` true sends STOP once, and so does `stop_soon` once set (checked
         as well whenever the consumer comes back). `idle()` runs whenever no line came for 0.5 s: a prompt read
@@ -358,6 +364,8 @@ class EngineControl:
                 if not stopped and stop_soon is not None and stop_soon.is_set() and self._ctl_mode == "solo":
                     self._send("STOP")
                     stopped = True
+                if tick is not None and not stopped:
+                    tick()
                 if cancel.is_set() and not stopped:
                     self._send("STOP")
                     stopped = True
