@@ -76,6 +76,7 @@ Flow Request::complete() {
             }
         }
     }
+    if (yielded_at >= 0 && yielded_slot < 0) finish = "yield";   // a solo read that gave way: its live conversation is what it read
     const DoneCounts dc = done_counts();
     // the prompt tokens this request read - all the fresh ones, or as far as the prompt pass got when a cancel
     // stopped it part-way
@@ -112,7 +113,7 @@ Flow Request::complete() {
     // a request that yields or goes on in a batch slot: its slot prints the summary when the slot ends
     if (yielded_at < 0 && runtime_.admit_slot < 0)
         if (const std::string sum = runtime_.gaps.take_request_summary(slot_b < 0 ? 0 : slot_b); !sum.empty()) basalt::log::raw_text(sum);
-    if (!ram_out && yielded_at >= 0) std::printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
+    if (!ram_out && yielded_at >= 0 && yielded_slot >= 0) std::printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
     if (!ram_out) std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld %lld\n",
                 (long long) produced_n,
                 (long long) n, prompt_ms, decode_ms, finish, (long long) draft_accepted, (long long) draft_offered,

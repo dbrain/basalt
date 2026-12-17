@@ -128,14 +128,26 @@ Flow SessionRequest::read_to(int64_t to) {
     // A fresh picture may have used the first turn to encode. Its short prompt can ask again after that.
     int yield_slot = runtime_.solo_slot;
     if (yield_slot < 0 && geni && resumed_partial) yield_slot = runtime_.admit_slot;
-    const bool can_yield = yield_slot >= 0 && runtime_.o.prompt_cache > 0 && ppl == nullptr &&
-                           !rt_.bs[(size_t) yield_slot].active && rt_.session().prefill_yieldable();
+    const bool solo_yield = runtime_.o.batch <= 0;   // YIELD: the one session's read ends where it is, its live conversation
+    const bool can_yield = (solo_yield || (yield_slot >= 0 && !rt_.bs[(size_t) yield_slot].active)) && runtime_.o.prompt_cache > 0 &&
+                           ppl == nullptr && rt_.session().prefill_yieldable();
     const auto yield_requested = [&] {
+        if (solo_yield) return runtime_.yield_req.load();
         std::lock_guard<std::mutex> lock(runtime_.in_mu);
         return prompt_yield_queue(runtime_.in_lines, yield_slot);
     };
     const auto park_prompt = [&](int64_t chunk_rows) {
         rt_.ckd_finish();   // a turn checkpoint's state may still be on its way to the host; the copy below reads it
+        if (solo_yield) {
+            runtime_.live.assign(ids32.begin(), ids32.begin() + at);
+            runtime_.live_imgs = runtime_.imgs_below(runtime_.req_imgs, at);
+            runtime_.live_ok = true;
+            runtime_.pp_reached = at;
+            yielded_at = at;
+            cancelled = true;
+            basalt::log::info("basalt serve", "the prompt read gives way at %lld of %lld tokens", (long long) at, (long long) n);
+            return Flow::quit;
+        }
         BSlot& sl = rt_.bs[(size_t) yield_slot];
         sl.ids.assign(ids32.begin(), ids32.begin() + at);
         sl.cached = true;
