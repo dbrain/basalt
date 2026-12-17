@@ -222,6 +222,18 @@ tail-role-token.doc = {type = "token id", default = "-1 (off)", text = "A short 
 short-read.flag = {value = "N", type = "i64", min = 0, default = 64, models = ["qwen4exp"]}
 short-read.help = "--serve: read at most N fresh text tokens through the decode windows instead\nof the batched prompt path (default {default}, 0 = off)"
 short-read.doc = {type = "tokens", default = "64 (`0` = off)", text = "Flash-Next only. A fresh part of at most N tokens is read through decode windows."}
+adapter.flag = {value = "FILE", type = "string", models = ["qwen4exp"]}
+adapter.help = "--serve: a LoRA adapter (basalt-lora-v1) for the reads that ask for it; its\nfactors stay in pinned RAM and go to the card a layer at a time, beside the\nshare --adapter-vram-mib keeps there"
+adapter.doc = {type = "file", default = "none", text = "Flash-Next only. A LoRA adapter (`basalt-lora-v1`, such as Clef-2's decision adapter) for the reads that ask for it. Its factors stay in pinned RAM and are copied to the card a layer at a time, beside the share `adapter-vram-mib` keeps there."}
+adapter-chunk.flag = {value = "N", type = "i64", min = 256, default = 8192, models = ["qwen4exp"]}
+adapter-chunk.help = "the longest prompt chunk a read with the adapter runs (default {default})"
+adapter-chunk.doc = {type = "tokens, at least 256", default = "8192", text = "Flash-Next only. The longest prompt chunk a read with the adapter runs."}
+adapter-vram-mib.flag = {value = "N", type = "i64", min = 0, default = 0, models = ["qwen4exp"]}
+adapter-vram-mib.help = "the adapter's factors kept in VRAM, out of the expert cache: the dense\nprojections' first, then the routed experts' by heat (default {default}: every\nfactor is copied to the card for each read)"
+adapter-vram-mib.doc = {type = "MiB", default = "0 (every factor is copied per read)", text = "Flash-Next only. The adapter's factors kept on the card, taken from the expert cache: every dense projection's first, then the routed experts' by heat (`adapter-heat`)."}
+adapter-heat.flag = {value = "FILE", type = "string", models = ["qwen4exp"]}
+adapter-heat.help = "the routed rows adapter reads counted per expert: read at start to rank the\nexperts' factors for --adapter-vram-mib (default: the expert profile\nranks them)"
+adapter-heat.doc = {type = "file", default = "the expert profile's ranking", text = "Flash-Next only. The routed rows adapter reads counted per layer and expert, which rank the routed experts' factors for `adapter-vram-mib`."}
 suffix-draft.flag = {value = "N", type = "int", min_models = ["qwen4exp", "deepseek41", "qwen35", "qwen35moe", "hy4flash", "ernie55"], default = 3, models = ["qwen4exp", "deepseek41", "qwen35", "qwen35moe", "hy4flash", "inkling2", "ernie55", "gemma4"]}
 suffix-draft.help = "prompt lookup: draft from an earlier repeat of the last N+ tokens of context\nwhen it pays (default {default}; 0 = MTP only)"
 suffix-draft.doc = {type = "tokens", default = "3 (`0` = the drafter only)", text = "Every model but GLM. Prompt lookup: fill a window from an earlier repeat of at least N tokens. Its index takes host RAM by `max-context`: 64 MiB per slot at 262,144 tokens."}
