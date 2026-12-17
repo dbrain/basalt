@@ -6,6 +6,7 @@ import threading
 import time
 
 from serve.engine.mock import Engine
+from serve.engine.turns import Turns
 from serve.frontend import LITERAL_TAGS, ChatTemplate
 from serve.prompt import CTX_SLACK
 from serve.util.logbuf import LogBuffer
@@ -50,6 +51,11 @@ BEST_MIN_OUT = 256          # output tokens, for the best decode rate
 BEST_MIN_READ = 4096        # newly read prompt tokens, for the best prefill rate
 BEST_MAX_READ_TOK_S = 200000  # a prompt read faster than this pairs the wrong token count with the wrong time
 RATE_MIN_SPAN_S = 0.25      # below this span there is no rate yet: use the mean with the span floored
+
+
+def concurrent(engine) -> bool:
+    """Whether several requests are in progress on `engine` at once (batch slots, or turns on the one session)."""
+    return bool(getattr(engine, "batch", 0)) or isinstance(getattr(engine, "turns", None), Turns)
 
 
 class Outcome(str):
