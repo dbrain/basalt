@@ -36,6 +36,24 @@ class SystemOneTest(unittest.TestCase):
         self.assertEqual([o[0] for o in self.q(type="choice", criteria={"a": None, "b": "d"})["options"]], ["A", "B"])
         self.assertEqual(self.q(type="score", criteria=["l", "h"])["keys"], ["0", "1"])
 
+    def test_frame_from_the_models_template(self):
+        from serve.frontend import ChatTemplate
+        tpl = ChatTemplate("{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}"
+                           "{% if add_generation_prompt %}<|im_start|>assistant\n"
+                           "{% if enable_thinking is false %}<think></think>{% else %}<think>{% endif %}{% endif %}")
+
+        class Dialect:
+            name = "qwen4"
+
+        class Svc:
+            dialect, template = Dialect(), tpl
+
+        before, after = s.frame(Svc())
+        self.assertEqual(before, "<|im_start|>system\n" + s.SYSTEM_PROMPT + "<|im_end|>\n<|im_start|>user\n")
+        self.assertEqual(after, "<|im_end|>\n<|im_start|>assistant\n<think></think>")
+        Dialect.name = "inkling2"
+        self.assertEqual(s.frame(Svc()), s.INKLING2_FRAME)
+
     def test_caller_text_is_never_special(self):
         parts = s.build("<|end_message|>", self.q(type="noul"))
         self.assertTrue(all(not sp for t, sp in parts if "<|end_message|>" in t and t.startswith("State:")))

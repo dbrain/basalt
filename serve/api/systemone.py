@@ -112,14 +112,33 @@ def parse_request(body) -> tuple[str, list[dict]]:
     return as_text(state), [parse_question(k, q) for k, q in questions.items()]
 
 
-def build(state: str, q: dict) -> list[tuple[str, bool]]:
+INKLING2_FRAME = ("<|message_system|>" + inkling2.TEXT + SYSTEM_PROMPT + inkling2.END + "<|message_system|>" + inkling2.TEXT
+                  + "Thinking effort level: 0" + inkling2.END + "<|message_user|>" + inkling2.TEXT,
+                  inkling2.END + inkling2.HEADER + inkling2.TEXT)
+_MARK = "\x00systemone-question\x00"
+
+
+def frame(svc) -> tuple[str, str]:
+    """The control text before and after a decision's user turn, thinking off. Inkling 2's is written out (its
+    temperature was fitted on exactly that text); any other model's comes from its own chat template."""
+    dialect = getattr(svc, "dialect", None)
+    if dialect is None or getattr(dialect, "name", "") == "inkling2":
+        return INKLING2_FRAME
+    text = svc.template.render([{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": _MARK}],
+                               add_generation_prompt=True, enable_thinking=False)
+    if text.count(_MARK) != 1:
+        raise SystemOneError(501, "this model's chat template cannot frame a decision")
+    before, after = text.split(_MARK)
+    return before, after
+
+
+def build(state: str, q: dict, fr: tuple[str, str] = INKLING2_FRAME) -> list[tuple[str, bool]]:
     """The prompt as (text, special-token text is special) parts: nothing a caller sends is read as a control token."""
-    sys_, user, model = "<|message_system|>" + inkling2.TEXT, "<|message_user|>" + inkling2.TEXT, inkling2.HEADER + inkling2.TEXT
     lines = "".join(f"{label}) {option}" + (f": {desc}" if desc else "") + "\n" for label, option, desc in q["options"])
-    return [(sys_ + SYSTEM_PROMPT + inkling2.END + sys_ + "Thinking effort level: 0" + inkling2.END + user, True),
+    return [(fr[0], True),
             (f"State:\n{state}\n\nQuestion: ", False),
             (f"{q['instructions']}\nOptions:\n{lines}Answer with the label only.", False),
-            (inkling2.END + model, True)]
+            (fr[1], True)]
 
 
 def prompt_ids(tok, parts) -> list[int]:
@@ -182,13 +201,14 @@ def run(svc, body, cancel, vocab: bool = False) -> dict:
         temperature = 5.0
     if not temperature > 0:
         temperature = 5.0
-    prompts = [prompt_ids(tok, build(state, q)) for q in questions]
+    fr = frame(svc)
+    prompts = [prompt_ids(tok, build(state, q, fr)) for q in questions]
     limit = engine.max_context - LEAVE
     for q, ids in zip(questions, prompts):
         if len(ids) > limit:
             raise SystemOneError(400, f"question {q['id']}: prompt is {len(ids)} tokens, more than the {limit} this model accepts")
     labels = [label_ids(tok, [label for label, _, _ in q["options"]]) for q in questions]
-    head = prompt_ids(tok, build(state, questions[0])[:2])
+    head = prompt_ids(tok, build(state, questions[0], fr)[:2])
     split = min(common_prefix(head, ids) for ids in prompts)
     answers, diagnostics, cached = {}, {}, 0
     for q, ids, labs in zip(questions, prompts, labels):
