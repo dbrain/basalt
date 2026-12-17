@@ -333,6 +333,8 @@ class EngineBatch:
                         resume_synced = False
                         admit0 = len(out)
                         self._send(f"{head} {ref()}")
+                        if isinstance(holder, dict):    # the admission's start: before it the decision waited for its slot
+                            holder["sent"] = time.monotonic()
                         # admitted from here, unless the KV pool sends it back to wait (below)
                         stamped = stamps is not None and "admitted" not in stamps
                         if stamped:
@@ -399,7 +401,7 @@ class EngineBatch:
                             sync_resume(admit0)
                         self._note_first_reused(first, last0)
                         if isinstance(holder, dict):    # still holding the control lines: this DONE and L line are its own
-                            holder.update(labels=self._ctl_labels,
+                            holder.update(labels=self._ctl_labels, slot=slot,
                                           reused=(self.last or {}).get("reused") if isinstance(self.last, dict) else None)
                         phase = "slot" if cont else "none"
                         while pending:
