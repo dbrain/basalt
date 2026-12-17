@@ -34,6 +34,24 @@ DEBUG = False            # --debug: one line per request plus the raw model text
 
 class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn, ServiceFinish, ServiceThink,
               ServiceSleep, ServiceCore):
+    @contextlib.contextmanager
+    def live_decision(self):
+        """A decision in progress counts as a running request: no unload, sleep or resize meanwhile."""
+        st = {"busy": True, "phase": "decision", "prompt_tokens": 0, "generated": 0, "started": time.time(),
+              "first_token": None, "tool": None, "tail": "", "path": "/v1/systemone", "prompt_ms": None,
+              "decode_ms": None, "decoded": None, "passes": None, "windows": None, "window_tokens": None,
+              "max_tokens": 1, "slot": None, "reused": None, "thread": threading.get_ident(), "api": "systemone",
+              "model": self.model}
+        with self.status_lock:
+            self.live_reqs[id(st)] = (st, collections.deque(maxlen=1))
+        self.last_request_at = time.time()
+        try:
+            yield
+        finally:
+            with self.status_lock:
+                self.live_reqs.pop(id(st), None)
+            self.last_request_at = time.time()
+
     def share_model_state(self, primary: Service) -> None:
         """Share request bookkeeping across replicas of one model."""
         self.pool_gpu = self.gpu_index

@@ -6,6 +6,7 @@ import threading
 import time
 
 from serve.engine.errors import EngineDied
+from serve.engine.process_lines import LABELS_KEY
 from serve.engine.turns import DECISION, LONG, SHORT, SHORT_FRESH, Job
 from serve.prompt import PromptText
 
@@ -66,7 +67,7 @@ class EngineTurns:
             clip = " clip=1" if ids.clip else ""
             yield None
         fresh = turns.seen.fresh(ids)
-        rank = DECISION if sampling.get("_decision") else SHORT if fresh <= SHORT_FRESH else LONG
+        rank = DECISION if sampling.get(LABELS_KEY) else SHORT if fresh <= SHORT_FRESH else LONG
         job = Job(rank)
         seed, slices = sampling.get("seed"), 0
         running, gave_way, phase, born = False, False, "none", self.gen
@@ -100,7 +101,7 @@ class EngineTurns:
                 if stamps is not None:                  # the engine reads the prompt from here on
                     stamps.setdefault("admitted", time.time())
                 phase = "solo"
-                self._ctl_mode, self._ctl_result, self._yielded, self._ctl_erred = "solo", None, None, False
+                self._ctl_mode, self._ctl_result, self._yielded, self._ctl_erred, self._ctl_labels = "solo", None, None, False, None
                 run0, asked = len(out), 0.0
 
                 def tick():
@@ -130,6 +131,8 @@ class EngineTurns:
                 gave_way = (finish == "yield" and not cancel.is_set() and not soft and len(out) < int(max_new)
                             and not (out and out[-1] in self.eos_ids()))
                 self._carry_run(carry, first, last0, not gave_way)
+                if isinstance(self.last, dict):
+                    self.last["labels"] = self._ctl_labels
                 self.ctl.release()
                 have_ctl = False
                 turns.done(job, gave_way)

@@ -336,6 +336,7 @@ private:
         branch_at_ = -1;
         last_check_ = resume;
         if (runtime_.o.prompt_cache <= 0 || runtime_.o.prompt_cache_stride <= 0 || ppl != nullptr) return;
+        if (req_ckpt > resume && req_ckpt < n - 1) { branch_at_ = req_ckpt; return; }
         const int64_t shared = runtime_.conversations->shared_start(ids32);
         if (shared - resume >= kBranchMin && n - 1 - shared >= kBranchMin / 2) branch_at_ = shared;
     }

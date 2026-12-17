@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 
 from serve.engine.errors import ClientGone
+from serve.api import systemone
 from serve.api.grammar import GBNF_MAX_GROUP_DEPTH, REQUEST_KEY as GRAMMAR_KEY, gbnf_group_depth
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bias
 from serve.config import PENALTY_WINDOW_MAX, _num, checked_sampling
@@ -92,6 +94,23 @@ class RawRoutes:
         checked_sampling({"mirostat": g("mirostat"), "samplers_order": order,
                           "rep_pen_slope": g("rep_pen_slope")})
         return s
+
+    def _systemone(self, req):
+        """Typed decisions read from label logits (serve/api/systemone.py); x-systemone-read: vocab adds diagnostics."""
+        vocab = (self.headers.get("x-systemone-read") or os.environ.get("BASALT_SYSTEMONE_READ") or "").lower() == "vocab"
+        try:
+            systemone.parse_request(req)            # refused before the model is loaded for it
+            self._take_turn()
+            self.svc.load()
+            cancel = self._client_cancel()
+            with self.svc.live_decision():
+                out = systemone.run(self.svc, req, cancel, vocab)
+        except systemone.SystemOneError as e:
+            self._json(e.status, e.body())
+            return
+        if cancel.is_set():
+            raise ClientGone
+        self._json(200, out)
 
     def _completions(self, req):
         """OpenAI's POST /v1/completions: the raw prompt continues as the model writes it - no chat

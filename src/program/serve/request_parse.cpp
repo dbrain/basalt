@@ -71,6 +71,8 @@ Flow Request::parse() {
     req_score = -1;
     req_score_top = 20;
     req_logprobs = -1;   // logprobs=K (0..20): each sent pick's log probability and the row's K likeliest tokens
+    req_labels.clear();   // labels=a,b,..: see request.hpp
+    req_ckpt = 0;
     req_clip = 0;   // clip=1: the cap follows the room left after tokenizing or respelling the prompt
     auto req_script_filter = runtime_.o.script_filter;
     if (endp != nullptr) {   // GENI takes the same keys (image requests were always greedy); its
@@ -130,6 +132,16 @@ Flow Request::parse() {
             else if (key == "seed") { req_seed = std::strtoull(tok.c_str() + eq + 1, nullptr, 10); req_seed_given = true; }
             else if (key == "relax") req_relax = fv;
             else if (key == "logprobs") req_logprobs = std::atoi(tok.c_str() + eq + 1);
+            else if (key == "ckpt") req_ckpt = std::atoll(tok.c_str() + eq + 1);
+            else if (key == "labels") {
+                const char* s = tok.c_str() + eq + 1;
+                while (*s != '\0') {
+                    char* end = nullptr;
+                    req_labels.push_back((int32_t) std::strtol(s, &end, 10));
+                    if (end == s) { req_labels.back() = -1; break; }
+                    s = *end == ',' ? end + 1 : end;
+                }
+            }
             else if (key == "clip") req_clip = std::atoi(tok.c_str() + eq + 1);
             else if (key == "ppl") req_ppl = std::atoi(tok.c_str() + eq + 1);
             else if (key == "ppl_t") req_ppl_t = std::atoi(tok.c_str() + eq + 1);
@@ -185,6 +197,8 @@ Flow Request::parse() {
     }
     else if (!(req_relax >= 0.0f && req_relax <= 1.0f)) bad = "relax: 0..1";
     else if (req_logprobs < -1 || req_logprobs > kMaxTopLogprobs) bad = "logprobs: 0 to 20 alternatives";
+    for (const int32_t id : req_labels)
+        if (id < 0 || id >= runtime_.n_vocab) bad = "labels: token ids of the model";
     if (bad != nullptr) {
         std::printf("ERR sampling %s\n", bad);
         return Flow::next;

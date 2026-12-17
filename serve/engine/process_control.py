@@ -11,7 +11,7 @@ from serve.api.logprobs import parse_line as logprob_line, token as logprob_toke
 from serve.engine import suspend
 from serve.engine.errors import EngineDied, EngineSilent, WakeBlocked
 from serve.util import vram
-from serve.engine.process_lines import request_err
+from serve.engine.process_lines import label_line, request_err
 
 
 _WAKE = object()
@@ -560,6 +560,9 @@ class EngineControl:
                     raise self._died()
                 if line.startswith("P "):
                     lp = logprob_line(line.split()[1:])
+                    continue
+                if line.startswith("L "):                    # a decision's label logits, ahead of its one token
+                    self._ctl_labels = label_line(line)
                     continue
                 if line.startswith("T "):
                     clock.token()
