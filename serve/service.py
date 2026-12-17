@@ -16,7 +16,7 @@ from serve.prompt import CLIP_KEY, CTX_SLACK, REPLY_KEY, PromptText
 from serve.markup import TOOL_RETRY_MIN_ROOM, ToolMarkupHold, dead_markup_tail, markup_names, tool_retry_note
 from serve.util.text import IM_END, Detokenizer, StopMatcher, stop_strings
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, Channels as LogprobChannels, entry as logprob_entry
-from serve.service_core import (KEEPALIVE_S, KV_GROW_ERR, QUOTE_CONTINUE_MAX, RATE_SAMPLES, ServiceCore, WRAP_SOFT_MAX,
+from serve.service_core import (concurrent, KEEPALIVE_S, KV_GROW_ERR, QUOTE_CONTINUE_MAX, RATE_SAMPLES, ServiceCore, WRAP_SOFT_MAX,
                                 pass_effective)
 from serve.service_load import ServiceLoad
 from serve.service_status import ServiceStatus
@@ -137,7 +137,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         timed_last = engine_last0                       # the `last` whose decode time is in st
         path = getattr(self.request_ctx, "path", None)   # the API path serving this request
         # parallel requests keep their own status and rate window; otherwise self.status / self.rate
-        par = bool(getattr(self.engine, "batch", 0))
+        par = concurrent(self.engine)
         st = {} if par else self.status
         rate = collections.deque(maxlen=RATE_SAMPLES) if par else self.rate
         wait_key = object()                             # this request's entry in self.waiting

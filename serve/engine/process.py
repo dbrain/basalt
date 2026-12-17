@@ -90,6 +90,8 @@ from serve.engine.process_slots import EngineSlots
 from serve.engine.process_batch import EngineBatch
 from serve.engine.process_batch import SLOT_MARGIN  # noqa: F401
 from serve.engine.process_solo import EngineSolo
+from serve.engine.process_turns import EngineTurns
+from serve.engine.turns import Turns
 
 
 # A running request whose engine prints nothing for this long is out of step: the engine is ended and the request
@@ -117,12 +119,13 @@ def _run_field(name):
                     lambda engine, value: setattr(engine._run, name, value))
 
 
-class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
+class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineTurns):
     """The resident engine process. Per-request sampling goes as `k=v` keys between max_new and the ids;
     an absent or zero temperature is greedy and not forwarded."""
     silence_s = ENGINE_SILENCE_S         # kept across restart()
     slot_drafts = {}                     # batch slot -> (accepted, offered, time) of its last BDONE, counts None when absent
     batch = 0                            # --batch: the engine's batch slots (0: one request at a time)
+    turns = None                         # --turns: the requests sharing the one session (engine/turns.py)
     takes_text = True                    # generate() accepts a PromptText (sent as GENT when the engine can tokenize)
     stderr_sink = None                   # callable(line): engine stderr when there is no log file
     quit_s = QUIT_S
@@ -154,10 +157,15 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
     conversation_totals = _run_field("conversation_totals")
     load_status = _run_field("load_status")
 
-    # `last`: figures of the last DONE line; per thread with batch slots, since requests run concurrently.
+    @property
+    def concurrent(self) -> bool:
+        """Whether several requests are in progress at once: batch slots, or turns on the one session."""
+        return bool(self.batch or self.turns)
+
+    # `last`: figures of the last DONE line; per thread with batch slots or turns, since requests run concurrently.
     @property
     def last(self):
-        if self.batch:
+        if self.concurrent:
             tl = self.__dict__.setdefault("_tl", threading.local())
             if not hasattr(tl, "last"):
                 tl.last = {}
@@ -167,7 +175,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
     @last.setter
     def last(self, value):
         self.__dict__["_last"] = value
-        if self.batch:
+        if self.concurrent:
             tl = self.__dict__.setdefault("_tl", threading.local())
             tl.last = value
 
@@ -186,29 +194,30 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         tl = self.__dict__.setdefault("_wtl", threading.local())
         tl.windows = tl.tokens = 0
 
-    # `read_ms`: prompt-read time of the request in progress, summed over its engine runs (per thread with batch slots).
+    # `read_ms`: prompt-read time of the request in progress, summed over its engine runs (per thread with batch slots
+    # or turns).
     @property
     def read_ms(self) -> float:
-        if self.batch:
+        if self.concurrent:
             return getattr(self.__dict__.setdefault("_tl", threading.local()), "read_ms", 0.0)
         return self.__dict__.get("_read_ms", 0.0)
 
     @read_ms.setter
     def read_ms(self, value: float):
         self.__dict__["_read_ms"] = value
-        if self.batch:
+        if self.concurrent:
             self.__dict__.setdefault("_tl", threading.local()).read_ms = value
 
     # Net read milliseconds and tokens across the request's reporting runs. None means no run reported them.
     @property
     def net_read(self) -> tuple[float, int] | None:
-        if self.batch:
+        if self.concurrent:
             return getattr(self.__dict__.setdefault("_tl", threading.local()), "net_read", None)
         return self.__dict__.get("_net_read")
 
     @net_read.setter
     def net_read(self, value: tuple[float, int] | None):
-        if self.batch:
+        if self.concurrent:
             self.__dict__.setdefault("_tl", threading.local()).net_read = value
         else:
             self.__dict__["_net_read"] = value
@@ -439,6 +448,9 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             self.info.update(batch_slots_asked=asked, batch_slots_granted=self.batch or 1)
         if asked and (self.batch or 1) != asked:
             print(f"[server] warning: {asked} running requests asked, the engine runs {self.batch or 'one'}", flush=True)
+        if not self.batch and self.info.get("solo_yield") and os.environ.get("BASALT_TURNS", "0") == "1" \
+                and self.turns is None:
+            self.turns = Turns()
         self.slot_order = list(range(self.batch))
         self.slot_q = [queue.Queue() for _ in range(self.batch)]
         self.slot_busy = [False] * self.batch
