@@ -104,6 +104,8 @@ class RawRoutes:
             with self.svc.live_decision():
                 out = systemone.run(self.svc, req, cancel, vocab)
         except systemone.SystemOneError as e:
+            if e.status >= 500:
+                print(f"[server] error: /v1/systemone {e.status}: {e.message}", flush=True)
             self._json(e.status, e.body())
             return
         if cancel.is_set():
