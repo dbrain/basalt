@@ -404,6 +404,8 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineT
         # the engine reports the slots it actually runs (INFO batch_slots=N), possibly fewer than asked
         asked = int(flag_value(args, "--max-running") or 0)
         self.batch = int(self.info.get("batch_slots") or 0)
+        if self.batch == 1 and self.info.get("solo_yield") and os.environ.get("BASALT_TURNS", "0") == "1":
+            self.batch = 0   # its one slot is the solo session: requests go as solo GENs, scheduled by the turns
         # A solo engine has no batch_slots word but can still serve one request.
         if asked:
             self.info.update(batch_slots_asked=asked, batch_slots_granted=self.batch or 1)
