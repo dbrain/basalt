@@ -152,6 +152,9 @@ struct Options : CommonOptions {
     /// --adapter-heat FILE: the routed rows adapter reads counted per layer and expert, read at load to rank the experts'
     /// factors for the resident share and written at exit; without it the expert profile ranks them.
     std::string adapter_heat;
+    /// --clef-head DIR: Clef-2's joint schema head (prefill/clef_head.hpp), loaded with --adapter: a request with
+    /// `clef=<spec>` is a capture read the head scores on the card.
+    std::string clef_head;
 };
 
 /// The verifier's window rows (Options::window_rows once decided).

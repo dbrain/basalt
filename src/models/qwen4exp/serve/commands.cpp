@@ -4,6 +4,7 @@
 #include "models/qwen4exp/adapter.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "session.hpp"
+#include "basalt/models/qwen4exp/prefill/clef_head.hpp"
 #include "basalt/models/qwen4exp/prefill/lora.hpp"
 #include "basalt/model/batch_check.hpp"
 #include "basalt/vision/ffmpeg_api.hpp"
@@ -225,6 +226,7 @@ void Engine::at_exit() {
         else
             basalt::log::warn("basalt serve", "the adapter heat was not saved: %s", he.c_str());
     }
+    basalt::prefill::set_clef_head(nullptr);   // its cuBLAS handle and memory while the context is still there
 }
 
 // what the server's Monitor tab shows (the server skips unknown lines until READY): the engine's own INFO words
@@ -269,6 +271,8 @@ std::string Engine::info_words() {
                       (long long) ad.resident_experts(), (long long) ad.expert_units(),
                       (long long) (ad.streamed_bytes_per_read() >> 20));
         adapter_words = aw;
+        // the server runs /v1/systemone as Clef-2 (clef= reads) when the head is loaded
+        if (basalt::prefill::clef_head() != nullptr) adapter_words += "clef_head=1 ";
     }
     return line + adapter_words + kv_room_info;
 }

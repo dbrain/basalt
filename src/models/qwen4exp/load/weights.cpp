@@ -8,6 +8,7 @@
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
 #include "basalt/models/qwen4exp/decode/dmtp.hpp"
 #include "basalt/models/qwen4exp/prefill/lora.hpp"
+#include "basalt/models/qwen4exp/prefill/clef_head.hpp"
 
 namespace basalt::models::qwen4exp::generate {
 
@@ -251,6 +252,27 @@ int weights(Context& context) {
             basalt::log::error("basalt generate", "--adapter: %s", ae.c_str());
             return 2;
         }
+    }
+    // --clef-head: the head scores adapter reads, so it loads only beside --adapter; its weights and a workspace for
+    // the usual decision go on the card before the expert cache is sized, and one dummy read loads its kernels
+    if (!o.clef_head.empty() && o.adapter_path.empty()) {
+        basalt::log::warn("basalt generate", "--clef-head %s not loaded: it scores adapter reads (--adapter)", o.clef_head.c_str());
+    } else if (!o.clef_head.empty()) {
+        constexpr int64_t kRows = 4096, kQuestions = 16, kOptions = 64, kWarmRows = 512;
+        int dev = 0;
+        std::string he;
+        std::unique_ptr<basalt::prefill::ClefHead> head;
+        if (cudaGetDevice(&dev) == cudaSuccess) head = basalt::prefill::ClefHead::load(o.clef_head, dev, he);
+        else he = cudaGetErrorString(cudaGetLastError());
+        const int64_t rows = std::min<int64_t>(kRows, std::max<int64_t>(o.max_context, 8));
+        if (head == nullptr || !head->prepare(rows, kQuestions, kOptions, kWarmRows, he)) {
+            basalt::log::error("basalt generate", "--clef-head %s: %s", o.clef_head.c_str(), he.c_str());
+            return 2;
+        }
+        basalt::log::info("basalt generate", "Clef head %s: %.0f MiB of weights, %.0f MiB of workspace (%lld rows)",
+                          o.clef_head.c_str(), (double) head->weight_bytes() / 1048576.0,
+                          (double) head->workspace_bytes(rows, kQuestions, kOptions) / 1048576.0, (long long) rows);
+        basalt::prefill::set_clef_head(std::move(head));
     }
     if (o.max_context < (int64_t) o.tokens.size() + o.max_new) {
         basalt::log::error("basalt generate", "--max-context %lld cannot hold %zu prompt + %lld new tokens",

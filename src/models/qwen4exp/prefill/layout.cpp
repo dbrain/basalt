@@ -26,6 +26,7 @@
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include "basalt/models/qwen4exp/prefill/lora.hpp"
+#include "basalt/models/qwen4exp/prefill/clef_head.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
 #include <cmath>
@@ -578,12 +579,19 @@ std::string Prefill::adapter_read_refusal() {
     }
     return {};
 }
-void Prefill::set_adapter_read(bool lora_on, std::vector<float>* hidden) {
+void Prefill::set_adapter_read(bool lora_on, std::vector<float>* hidden, ClefHead* head) {
     Impl& m = *impl_;
     m.lora_on = lora_on && lora::adapter().loaded();
-    m.hid_out = hidden;
+    m.hid_out = head != nullptr ? nullptr : hidden;
+    m.head = head;
     m.hid_pending = 0;
-    m.adapter_read = m.lora_on || m.hid_out != nullptr;
+    m.adapter_read = m.lora_on || m.hid_out != nullptr || head != nullptr;
+}
+bool Prefill::head_begin(ClefHead& head, int64_t rows, const int32_t* ids, const ClefSpec& spec, std::string& err) {
+    return head.begin(impl_->cs, rows, ids, spec, err);
+}
+bool Prefill::head_finish(ClefHead& head, std::vector<std::vector<float>>& logits, std::string& err) {
+    return head.finish(impl_->cs, logits, err);
 }
 bool Prefill::layout_is_adapter() const { return impl_->layout_adapter; }
 void Prefill::set_ring_depth(int slots) { g_ring_depth = std::max(STAGE + 1, std::min(slots, kPrefillRingDeep)); }

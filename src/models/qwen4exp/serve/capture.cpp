@@ -1,6 +1,7 @@
-// src/models/qwen4exp/serve/capture.cpp - a capture read (PrefillRequest::adapter / hidden): the prompt path in the adapter
-// layout on slot 0, its timing line and /metrics facts, and its failure.
+// src/models/qwen4exp/serve/capture.cpp - a capture read (PrefillRequest::adapter / hidden / head): the prompt path in the
+// adapter layout on slot 0, the Clef head's read around it, its timing line and /metrics facts, and its failure.
 #include "basalt/log.hpp"
+#include "basalt/models/qwen4exp/prefill/clef_head.hpp"
 #include "basalt/models/qwen4exp/prefill/lora.hpp"
 #include "session.hpp"
 
@@ -29,11 +30,27 @@ std::string Session::capture_refusal(bool adapter) const {
     return {};
 }
 
+// A capture read scored by the Clef head (--clef-head): a spec it can take, over this read's rows.
+std::string Session::head_refusal(const std::string& spec, int64_t rows) const {
+    namespace P = basalt::prefill;
+    if (P::clef_head() == nullptr) return "this engine was started without --clef-head";
+    P::ClefSpec s;
+    std::string err;
+    if (!P::parse_clef_spec(spec.data(), spec.size(), s, err)) return "the clef spec: " + err;
+    for (size_t q = 0; q < s.questions.size(); ++q)
+        if (s.questions[q].options.size() > (size_t) P::kClefMaxOptions)
+            return "the clef spec: question " + std::to_string(q) + " has " + std::to_string(s.questions[q].options.size()) +
+                   " options, at most " + std::to_string(P::kClefMaxOptions);
+    if (!P::check_clef_spec(s, rows, err)) return "the clef spec: " + err;
+    return {};
+}
+
 // The loan lays the prompt path out again when its layout is of the other kind (PromptRead::lend), so captures in a row
 // keep theirs and the next other read switches back.
 void Engine::capture_begin(const basalt::model::PrefillRequest& r, CaptureMark& at) {
     basalt::prefill::Prefill::set_adapter_layout(true);
-    sp.set_adapter_read(r.adapter, r.hidden);
+    at.head = r.head != nullptr;
+    sp.set_adapter_read(r.adapter, r.hidden, at.head ? basalt::prefill::clef_head() : nullptr);
     basalt::prefill::lora::read_timer().reset(true);
     capture_read_ = true;
     at.t0 = std::chrono::steady_clock::now();
@@ -41,6 +58,37 @@ void Engine::capture_begin(const basalt::model::PrefillRequest& r, CaptureMark& 
     at.chunks = s.chunks;
     at.experts_streamed = s.experts_streamed;
     at.adapter_streamed = basalt::prefill::lora::adapter().streamed_bytes();
+}
+
+bool Engine::capture_head_begin(const basalt::model::PrefillRequest& r, CaptureMark& at, std::string& e) {
+    if (r.head == nullptr || r.pos != 0) return true;
+    const auto t0 = std::chrono::steady_clock::now();
+    basalt::prefill::ClefHead* const head = basalt::prefill::clef_head();
+    basalt::prefill::ClefSpec spec;
+    bool ok = false;
+    if (head == nullptr)
+        e = "this engine was started without --clef-head";
+    else
+        ok = basalt::prefill::parse_clef_spec(r.head->spec.data(), r.head->spec.size(), spec, e) &&
+             sp.head_begin(*head, r.head->rows, r.head->ids, spec, e);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    at.head_ms += ms;
+    r.head->ms += ms;
+    return ok;
+}
+
+bool Engine::capture_head_finish(const basalt::model::PrefillRequest& r, CaptureMark& at, std::string& e) {
+    basalt::prefill::ClefHead* const head = basalt::prefill::clef_head();
+    if (r.head == nullptr || head == nullptr || r.pos + r.n_tokens != r.head->rows) return true;
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool ok = sp.head_finish(*head, r.head->logits, e);
+    // a read past the workspace reserved at load grew it: the card gets the difference back
+    std::string te;
+    if (ok && !head->trim(te)) basalt::log::warn("basalt serve", "the clef head's workspace: %s", te.c_str());
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    at.head_ms += ms;
+    r.head->ms += ms;
+    return ok;
 }
 
 void Engine::capture_end() {
@@ -70,12 +118,17 @@ void Engine::capture_report(int64_t tokens, const CaptureMark& at) {
     char gpu[400] = "GPU phases not timed";
     if (timed)
         std::snprintf(gpu, sizeof gpu, "GPU: layers %.1f ms = base %.1f + dense lora %.1f (dequant %.1f, down %.1f, up %.1f) + "
-                      "routed lora %.1f (gate/up down %.1f, swiglu %.1f, down %.1f) + copy-wait %.1f + hidden %.1f",
+                      "routed lora %.1f (gate/up down %.1f, swiglu %.1f, down %.1f) + copy-wait %.1f + %s %.1f",
                       ph[L::kLayers], base, dense, ph[L::kDequant], ph[L::kDown], ph[L::kUp], routed, ph[L::kXBegin],
-                      ph[L::kXSwiglu], ph[L::kXDown], ph[L::kCopyWait], ph[L::kHidden]);
-    basalt::log::info("basalt serve", "capture read: %lld tokens, %lld chunk%s, %.1f ms (layout switch %.1f ms); %s; "
+                      ph[L::kXSwiglu], ph[L::kXDown], ph[L::kCopyWait], at.head ? "hidden+head rows" : "hidden",
+                      ph[L::kHidden]);
+    // the head's begin (its spec, the option tokens' lexical rows) and finish (everything past the rows) run outside the
+    // layers, on the host's clock; the total includes them
+    char head_part[64] = "";
+    if (at.head) std::snprintf(head_part, sizeof head_part, "; clef head begin+finish %.1f ms", at.head_ms);
+    basalt::log::info("basalt serve", "capture read: %lld tokens, %lld chunk%s, %.1f ms (layout switch %.1f ms); %s%s; "
                       "adapter %.0f MiB staged, %.0f MiB resident; experts streamed %lld",
-                      (long long) tokens, (long long) chunks, chunks == 1 ? "" : "s", ms, relayout_ms_, gpu,
+                      (long long) tokens, (long long) chunks, chunks == 1 ? "" : "s", ms, relayout_ms_, gpu, head_part,
                       (double) staged / 1048576.0, (double) ad.resident_bytes() / 1048576.0,
                       (long long) (s.experts_streamed - at.experts_streamed));
     std::printf("INFO capture_reads=%lld capture_last_ms=%.1f adapter_last_staged_mib=%.1f adapter_heat_rows=%.0f\n",
