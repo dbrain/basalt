@@ -46,6 +46,9 @@ struct PrefillStats {
 namespace basalt::core { class MtpDrafter; }
 namespace basalt::prefill {
 
+class ClefHead;
+struct ClefSpec;
+
 class Prefill {
 public:
     /// The draft layer's K/V for prompt cells [cell0, cell0 + n) from their final residual rows `R_rows`
@@ -194,8 +197,13 @@ public:
     /// into the projections.  The routed experts run on this card and its CPU share alone (no peer), on the walks that
     /// take the deltas: MMQ below FP4_MIN_TOKENS, the FP4 group walk, and the fused FP4 walk of a streamed chunk.  A
     /// layout for such a read: set_adapter_layout.  With `hidden` non-null (a capture read) every position's final hidden
-    /// row (the output hyper-connection's read, what a head multiplies: n_embd floats) is appended to it in order.
-    void set_adapter_read(bool lora, std::vector<float>* hidden = nullptr);
+    /// row (the output hyper-connection's read, what a head multiplies: n_embd floats) is appended to it in order.  With
+    /// `head` in place of `hidden` each chunk's final hidden rows go into the Clef head on the device (ClefHead::add_rows
+    /// on the prompt stream, no copy to the host); head_begin and head_finish begin and end its read around the runs.
+    void set_adapter_read(bool lora, std::vector<float>* hidden = nullptr, ClefHead* head = nullptr);
+    /// ClefHead::begin and ClefHead::finish on the prompt stream (the stream add_rows runs on).
+    bool head_begin(ClefHead& head, int64_t rows, const int32_t* ids, const ClefSpec& spec, std::string& err);
+    bool head_finish(ClefHead& head, std::vector<std::vector<float>>& logits, std::string& err);
     /// Layouts made while this is on (`relayout`, `bytes_needed`, `layout_fits`) are an adapter read's: every routed
     /// row's gate/up and H rows by absolute row (the deltas are indexed so), no non-native fused ring, and the GDN norm's
     /// BF16 rows.  On only around such a read's loan; a layout made under it must be laid out again before another read.

@@ -191,6 +191,16 @@ struct PrefillRequest {
     /// the model's width each).  The slot's state after it is not a conversation: the engine resumes nothing from it.
     bool adapter = false;
     std::vector<float>* hidden = nullptr;
+    /// A capture read scored by the model's decision head (head_refusal) in place of `hidden`: the rows stay on the
+    /// device and go into the head as the read makes them; the part that reads the last row fills `logits`.
+    struct Head {
+        std::string spec;                 ///< the head's question spec (JSON text)
+        const int32_t* ids = nullptr;     ///< every token id of the read, `rows` of them
+        int64_t rows = 0;
+        std::vector<std::vector<float>> logits;   ///< per question, one logit per option
+        double ms = 0;                    ///< the head's own time outside the read's layers (its begin and its finish)
+    };
+    Head* head = nullptr;
 };
 
 /// Model-owned per-conversation state (recurrent state, KV, windows).
@@ -223,6 +233,13 @@ public:
     virtual std::string capture_refusal(bool adapter) const {
         (void) adapter;
         return "this model does not capture hidden states";
+    }
+    /// Why a capture read of `rows` tokens cannot be scored by this session's decision head with `spec`
+    /// (PrefillRequest::Head), empty when it can.
+    virtual std::string head_refusal(const std::string& spec, int64_t rows) const {
+        (void) spec;
+        (void) rows;
+        return "this model has no decision head";
     }
     /// The rows a decode_batch call holds in all; 0: this model's sessions do not batch their windows.
     virtual int batch_rows() const { return 0; }

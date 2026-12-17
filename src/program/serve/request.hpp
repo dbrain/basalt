@@ -70,7 +70,11 @@ protected:
     // generated; nothing is resumed from or kept for later requests
     bool req_adapter{};
     std::string req_hid{};
-    bool capture() const { return !req_hid.empty(); }
+    // clef=<path>: a capture read the model's decision head scores (PrefillRequest::Head) in place of hid=: the path names
+    // its question spec (JSON, read at parse); one "J <question> <logit> ..." line per question, no rows leave the card
+    std::string req_clef{};
+    std::string req_clef_spec{};
+    bool capture() const { return !req_hid.empty() || !req_clef.empty(); }
     std::vector<float> req_bias{};
     std::string emb_path{};
     std::vector<int64_t> ids{};
@@ -191,6 +195,12 @@ protected:
     virtual std::string capture_refusal(bool adapter) const {
         (void) adapter;
         return "this engine does not capture hidden states";
+    }
+    /// Why this engine's decision head cannot score a capture read of `rows` tokens with `spec` (empty: it can).
+    virtual std::string head_refusal(const std::string& spec, int64_t rows) const {
+        (void) spec;
+        (void) rows;
+        return "this engine has no decision head";
     }
     virtual float default_relax() const { return 0.0f; }
     // ---- the end of a request
