@@ -12,6 +12,7 @@ import time
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
+from serve.api import systemone
 from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
 from serve import ROOT
@@ -608,7 +609,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 return
             try:
                 body_limit = CONTROL_BODY_MAX if own_what is not None else None
-                req = json.loads(self._body(body_limit) or b"{}")
+                req = json.loads(self._body(body_limit) or b"{}",
+                                 object_pairs_hook=systemone.pairs if path == "/v1/systemone" else None)
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
                 if path in ("/sleep", "/wake"):
@@ -747,7 +749,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 requested = req.get("model")
                 # llama.cpp's tokenizer and template routes name no model: the shown one's tokenizer, as /props describes it
                 raw_model_optional = requested is None and path in (
-                    "/tokenize", "/detokenize", "/apply-template", "/v1/completions", "/api/v1/generate",
+                    "/tokenize", "/detokenize", "/apply-template", "/v1/completions", "/v1/systemone", "/api/v1/generate",
                     "/api/extra/generate/stream", "/api/extra/tokencount")
                 router.await_model(requested)                # a model still being registered is waited for, bounded
                 self.svc = router.shown() if raw_model_optional else router.service_for(requested)
@@ -769,6 +771,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         self._responses(req)
                     elif path == "/v1/chat/completions":
                         self._openai(req)
+                    elif path == "/v1/systemone":
+                        self._systemone(req)
                     elif path == "/v1/completions":
                         self._completions(req)
                     elif path == "/api/v1/generate" or path == "/api/extra/generate/stream":

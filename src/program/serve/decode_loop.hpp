@@ -217,6 +217,23 @@ Flow Request::decode_loop(B& b) {
                 scan_from = miss + 1;
             }
         }
+        if (first_window && !req_labels.empty() && ppl == nullptr) {   // the labels of a decision: the row ahead of the first pick
+            std::vector<float> lg((size_t) runtime_.n_vocab);
+            if (!b.copy_logits(e0, lg.data())) {
+                std::printf("ERR labels: the head logits copy failed\n");
+                return Flow::error;
+            }
+            const size_t top = (size_t) (std::max_element(lg.begin(), lg.end()) - lg.begin());
+            double sum = 0.0;
+            for (const float v : lg) sum += std::exp((double) v - (double) lg[top]);
+            std::string line = "L";
+            char buf[64];
+            for (const int32_t id : req_labels) {
+                std::snprintf(buf, sizeof buf, " %d:%.6f", (int) id, (double) lg[(size_t) id]);
+                line += buf;
+            }
+            std::printf("%s lse=%.6f top=%d\n", line.c_str(), (double) lg[top] + std::log(sum), (int) top);
+        }
         if (req_logprobs >= 0 && ppl == nullptr && emit_a >= e0) {   // the picks are final: read their rows before the commit
             constexpr int S = basalt::kernels::kLogprobStride;
             lp_rows.resize((size_t) (emit_a + 1 - e0) * S);
