@@ -186,7 +186,7 @@ class EngineSlots:
         entry = [plen, int(after_epoch is not None)]
 
         def shorter() -> bool:      # a much shorter request waits (slot_cv held)
-            return any(e is not entry and e[0] * 2 <= plen for e in self.wait_lens)
+            return plen > 0 and any(e is not entry and e[0] * 2 <= plen for e in self.wait_lens)
 
         def gave_way() -> bool:     # a read this request may not pass waits (slot_cv held)
             return not entry[1] and any(e[1] and e[0] < plen * 2 for e in self.wait_lens)
@@ -253,10 +253,16 @@ class EngineSlots:
 
     def _shorter_waiting(self, plen: int, free: int = 1) -> bool:
         """A waiting prompt under half this length is worth giving way to, when `free` slots are free (the one it
-        will run in, and the one the read waits in if it holds none yet)."""
+        will run in, and the one the read waits in if it holds none yet). A waiting decision (length 0) may run in a
+        reserved slot; a chat may not."""
         with self.slot_cv:
-            return (sum(1 for b in self.slot_busy if not b) >= free and
-                    any(e[0] * 2 <= plen for e in self.wait_lens))
+            idle = sum(1 for b in self.slot_busy if not b)
+            return any((idle >= free) if e[0] == 0 else (e[0] * 2 <= plen and idle >= free + getattr(self, "reserve", 0))
+                       for e in self.wait_lens)
+
+    def _decision_waiting(self) -> bool:
+        with self.slot_cv:
+            return any(e[0] == 0 for e in self.wait_lens)
 
     def _hold(self, slot: int, count: int, *, cancelled: bool = False) -> None:
         """`slot` now holds `count` tokens (the epoch moves: what a prompt's held prefix said of it is stale)."""
@@ -343,7 +349,7 @@ class EngineSlots:
             return self.waiting + len(self.admission) + (self.turns.depth() if self.turns is not None else 0)
 
     def pick_slot(self, meet: list[int], size: int, session: str | None = None, pin_session: bool = False,
-                  turns=(), prefer: int | None = None) -> int | None:
+                  turns=(), prefer: int | None = None, decision: bool = False) -> int | None:
         """A free slot for a prompt of `size` tokens (caller holds slot_cv; `meet`: the tokens of it each slot's idle
         conversation covers, as the engine matched them): one of this session's own slots whose conversation this
         prompt continues first (the longest held prefix - a conversation stays where its K/V sits), then an unowned
@@ -361,8 +367,15 @@ class EngineSlots:
             if any(self.slot_busy[b] and self.slot_owner.get(b) == session for b in self.slot_order):
                 return None
         free = [b for b in self.slot_order if not self.slot_busy[b]]
-        if not free:
+        if not free or (not decision and len(free) <= getattr(self, "reserve", 0)):   # the reserved slots are the decisions'
             return None
+        if getattr(self, "reserve", 0) and (self.info or {}).get("slot0_solo"):
+            # slot 0 is the solo session and its read cannot give way (BYIELD): it is the decisions' (short reads), the
+            # chats read in the others, where a long read gives way to a decision
+            if decision and 0 in free:
+                return 0
+            if not decision and len(free) > 1:
+                free = [b for b in free if b != 0]
 
         cancelled = getattr(self, "slot_cancelled", None)
 

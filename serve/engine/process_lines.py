@@ -98,6 +98,7 @@ PROTOCOL_LINES = (AUTO_FLAGS, "INFO ", "CONV ", "READY", "T ", "P ", "L ", "PP "
 
 
 LABELS_KEY, CKPT_KEY = "_labels", "_ckpt"   # sampling keys of a decision: its label ids, the tokens its state takes
+LABELS_OUT_KEY = "_labels_out"   # a decision's own results: its label logits and reused tokens, never the shared `last`
 
 
 def label_line(line: str) -> dict:
