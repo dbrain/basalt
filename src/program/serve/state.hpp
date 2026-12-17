@@ -437,6 +437,7 @@ public:
     /// PMATCH <handle> | PFREE <handle>, from the main loop.
     void prompt_command(const std::string& line);
     std::atomic<bool> stop_req{};
+    std::atomic<bool> yield_req{};   // YIELD: a solo request ends at its next resumable point, finish `yield`, keeping all it read and wrote
     std::atomic<bool> stdin_lost{};
     std::thread reader_{};
     std::atomic<bool> reader_stop_{};

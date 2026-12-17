@@ -352,6 +352,7 @@ Flow Request::decode_loop(B& b) {
         if (grammar_dead) { finish = "error"; break; }
         b.shed_low();
         if (runtime_.halted()) { finish = "cancel"; break; }
+        if (runtime_.yield_req.load() && !runtime_.batch_on() && produced_n < max_new) { finish = "yield"; break; }
         x = outv[(size_t) keep - 1];
         p += keep;
         b.stamp_loop_end();
