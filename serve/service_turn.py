@@ -1,7 +1,7 @@
 """A request's wait for its turn: the VRAM resize queue and the single-stream FIFO, with keep-alives."""
 from __future__ import annotations
 
-from serve.service_core import QUEUE_BEAT_S
+from serve.service_core import QUEUE_BEAT_S, concurrent
 
 
 class ServiceTurn:
@@ -37,7 +37,7 @@ class ServiceTurn:
         if not open_gate:                            # cancelled while queued
             self._unqueue(wait_key)
             return False
-        if getattr(self.engine, "batch", 0):         # batch slots run requests concurrently, so no fifo
+        if concurrent(self.engine):                  # batch slots or turns run requests concurrently, so no fifo
             return True
         # A request waiting for the single turn sends a keep-alive now and then, so a client with a stream idle
         # timeout does not abort a healthy queued request; one that left while queued gives its place up.

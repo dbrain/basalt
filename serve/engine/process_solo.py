@@ -51,6 +51,9 @@ class EngineSolo:
             yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings, session, stop_soon,
                                              pin_session=pin_session, stamps=stamps)
             return
+        if getattr(self, "turns", None) is not None:
+            yield from self.generate_turns(ids, max_new, sampling, cancel, embeddings, stop_soon, stamps=stamps)
+            return
         self.progress = None
         self._reset_read()
         self.prefill_tok_s_mean = None

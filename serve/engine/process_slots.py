@@ -326,7 +326,7 @@ class EngineSlots:
     def queue_depth(self) -> int:
         """Requests waiting for the engine or a free slot."""
         with self.slot_cv:
-            return self.waiting + len(self.admission)
+            return self.waiting + len(self.admission) + (self.turns.depth() if self.turns is not None else 0)
 
     def pick_slot(self, meet: list[int], size: int, session: str | None = None, pin_session: bool = False,
                   turns=()) -> int | None:
