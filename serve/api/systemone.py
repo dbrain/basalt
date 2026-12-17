@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 
 from serve.engine.process import CKPT_KEY, LABELS_KEY, LABELS_OUT_KEY
 from serve.engine.turns import Turns
@@ -212,26 +213,34 @@ def run(svc, body, cancel, vocab: bool = False) -> dict:
     head = prompt_ids(tok, build(state, questions[0], fr)[:2])
     split = min(common_prefix(head, ids) for ids in prompts)
     answers, diagnostics, cached = {}, {}, 0
+    t_req, timings = time.monotonic(), []
     for q, ids, labs in zip(questions, prompts, labels):
         if cancel.is_set():
             break
         holder: dict = {}           # this decision's own results: `last` is shared once requests run side by side
         sampling = {"temperature": 0.0, LABELS_KEY: labs, CKPT_KEY: split if len(questions) > 1 else 0,
                     LABELS_OUT_KEY: holder}
+        t0 = time.monotonic()
         for _ in engine.generate(ids, 1, sampling, cancel):
             pass
+        t1 = time.monotonic()
+        sent = holder.get("sent")       # absent on the solo path (one slot): all of it is then the run
+        wait = (sent - t0) if sent else 0.0
+        timings.append(f"{q['id']} s{holder.get('slot', '-')} wait {wait * 1000:.0f} run {(t1 - t0 - wait) * 1000:.0f} ms "
+                       f"{len(ids)}/{int(holder.get('reused') or 0)}r")
         last = holder if "labels" in holder else engine.last if isinstance(engine.last, dict) else {}
         got = last.get("labels")
         if not got:
             if cancel.is_set():
                 break
-            raise SystemOneError(500, "the engine sent no label logits")
+            raise SystemOneError(500, f"the engine sent no label logits (question {q['id']}, slot {holder.get('slot')})")
         cached += int(last.get("reused") or 0)
         logits = [got["logits"][t] for t in labs]
         if vocab:
             diagnostics[q["id"]] = {"label_mass": sum(math.exp(x - got["lse"]) for x in logits),
                                     "argmax_is_label": got["top"] in labs}
         answers[q["id"]] = answer(q, probabilities(logits, temperature))
+    print(f"[server] systemone {len(questions)}q {(time.monotonic() - t_req) * 1000:.0f} ms: " + "; ".join(timings), flush=True)
     out = {"model": svc.model, "answers": answers,
            "usage": {"input_tokens": sum(len(i) for i in prompts), "output_tokens": 0, "cached_tokens": cached}}
     if vocab:

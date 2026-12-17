@@ -401,7 +401,11 @@ class ReservedDecisionSlot(PickSlot):
         e.slot_busy = [False, True, True]
         self.assertIsNone(self.pick(e, [7, 8]))                     # slot 0 alone is the reserve
         e.slot_busy = [True, False, False]
-        self.assertIn(e.pick_slot([0, 0, 0], 2, decision=True), (1, 2))
+        self.assertIsNone(e.pick_slot([0, 0, 0], 2, decision=True))  # slots past 0 print no label logits: it waits
+        e.reserve = 0
+        self.assertIsNone(e.pick_slot([0, 0, 0], 2, decision=True))  # with no reserve as well
+        e.slot_busy = [False, False, False]
+        self.assertEqual(e.pick_slot([0, 0, 0], 2, decision=True), 0)
 
     def test_a_waiting_decision_is_shorter_and_a_chat_needs_a_free_unreserved_slot(self):
         e = self.engine(3)

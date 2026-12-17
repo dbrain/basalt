@@ -114,7 +114,9 @@ Flow SessionRequest::read_to(int64_t to) {
     if (at == read_from)
         for (next_block_ = 0; next_block_ < blocks_.size() && blocks_[next_block_].at < at;) ++next_block_;
     const int fw = rt_.session().prompt_fold_window();
-    if (fw > 1 && to == n - 1 && to > at && to - at <= kWindowReadMax && next_block_ >= blocks_.size() && ppl == nullptr) {
+    // (a decision reads its labels from the read's last row: a folded read prints no L line, so it is never folded)
+    if (fw > 1 && to == n - 1 && to > at && to - at <= kWindowReadMax && next_block_ >= blocks_.size() && ppl == nullptr &&
+        req_labels.empty()) {
         // the slot reads it in the batch windows, its turn checkpoint after them; slot 0 too, being the solo session
         if (batch_first || (runtime_.slot0_solo() && runtime_.admit_slot == 0)) {
             batch_first = true;
