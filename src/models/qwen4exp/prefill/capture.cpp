@@ -1,9 +1,10 @@
 // src/models/qwen4exp/prefill/capture.cpp - a capture read's final hidden rows: the output hyper-connection's read of
-// every row of the chunk, copied to the host for PrefillRequest::hidden.
+// every row of the chunk, copied to the host for PrefillRequest::hidden or added to the Clef head's read on the device.
 #include "basalt/kernels/fp8_gemm.hpp"
 #include "run.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
+#include "basalt/models/qwen4exp/prefill/clef_head.hpp"
 #include "basalt/prefill/i8_gemm.hpp"
 #include <string>
 
@@ -66,6 +67,11 @@ bool Prefill::Run::Chunk::capture_hidden() {
     else
         gr_up_mix_q(m.lo, (int8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), nt, LR), (const int8_t*) hu->i8,
                     (const float*) hu->i8_scales, rb, m.grs, (const float*) hn->data, mx, m.mixed_bf, m.mixed_h, nt, m.cs);
+    if (m.head != nullptr) {   // the head reduces the rows on the stream: m.mixed is free again after its kernels
+        if (!m.head->add_rows(m.cs, mx, p0, nt, err)) return false;
+        lora::read_timer().end(lora::kHidden, m.cs);
+        return true;
+    }
     // into page-locked memory on the stream: the chunk's end (Chunk::finish) appends the rows once the stream is idle
     const size_t floats = (size_t) (nt * N);
     if (m.hid_pinned_floats < floats) {

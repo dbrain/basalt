@@ -183,6 +183,7 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | `adapter-chunk` | engine | tokens, at least 256 | 8192 | Flash-Next only. The longest prompt chunk a read with the adapter runs. |
 | `adapter-vram-mib` | engine | MiB | 0 (every factor is copied per read) | Flash-Next only. The adapter's factors kept on the card, taken from the expert cache: every dense projection's first, then the routed experts' by heat (`adapter-heat`). |
 | `adapter-heat` | engine | file | the expert profile's ranking | Flash-Next only. The routed rows adapter reads counted per layer and expert, which rank the routed experts' factors for `adapter-vram-mib`. Read at start, written at exit. |
+| `clef-head` | engine | directory | none | Flash-Next only, with `adapter`. Clef-2's joint schema head: a directory with `joint_head.safetensors`, `joint_head_config.json` and `lm_head.bf16`. Its weights and a workspace for a 4,096-token decision take VRAM before the expert cache is sized. `/v1/systemone` then answers with one Clef read. |
 | `no-prompt-skip` | engine | switch | off | DeepSeek only. Run every row through every layer. Slower; the same math. [precision](../precision/deepseek41.md#prompt-skip) |
 
 ## Drafting

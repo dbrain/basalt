@@ -94,8 +94,8 @@ struct Prefill::Run::Chunk {
     /// An adapter read (m.lora_on): layer `layer`'s deltas of the projections `outs`, which all read the chunk's T rows
     /// X (`ldx` elements apart), added to their rows (Adapter::dense); roles the adapter lacks are skipped.  False: err.
     bool lora_dense(int64_t layer, const void* X, lora::Elem xt, int64_t ldx, std::initializer_list<lora::DenseOut> outs);
-    /// A capture read (m.hid_out): the chunk's final hidden rows, the output hyper-connection's read of every row, after
-    /// the model's last layer (capture.cpp).
+    /// A capture read (m.hid_out or m.head): the chunk's final hidden rows, the output hyper-connection's read of every
+    /// row, after the model's last layer (capture.cpp).
     bool capture_hidden();
     int finish();
     const uint8_t* remote_blob(int64_t l, int32_t e) { return run.remote_blob(l, e); }

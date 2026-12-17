@@ -1,5 +1,5 @@
-// src/program/serve/session_capture.cpp - a session server request's capture read (adapter=1 / hid=): its prompt through
-// the model's prompt path and its rows written out in place of a decode.
+// src/program/serve/session_capture.cpp - a session server request's capture read (adapter=1 / hid= / clef=): its prompt
+// through the model's prompt path, and its rows written out or its head's logits sent in place of a decode.
 #include "basalt/platform/file.hpp"
 #include "session_runtime.hpp"
 
@@ -13,6 +13,13 @@ namespace basalt::program::serve {
 // conversation.
 Flow SessionRequest::read_capture(int64_t to) {
     hidden_.clear();
+    const bool clef = !req_clef.empty();
+    head_ = basalt::model::PrefillRequest::Head{};
+    if (clef) {
+        head_.spec = req_clef_spec;
+        head_.ids = ids32.data();
+        head_.rows = n;
+    }
     if (at < to && !rt_.pool_yield_read(rt_.active_slot(), n - at)) return Flow::error;
     while (at < to) {
         const int64_t win = rt_.session().prefill_window_rows();
@@ -29,7 +36,8 @@ Flow SessionRequest::read_capture(int64_t to) {
         pr.between = between;
         pr.others = rt_.batch_running();
         pr.adapter = req_adapter;
-        pr.hidden = &hidden_;
+        pr.hidden = clef ? nullptr : &hidden_;
+        pr.head = clef ? &head_ : nullptr;
         const int64_t base = at;
         pr.progress = [this, base](int k) {
             runtime_.pp_reached = std::max(runtime_.pp_reached, base + k);
@@ -92,6 +100,25 @@ Flow SessionRequest::capture_finish() {
     windows = 0;
     finish = cancelled ? "cancel" : "stop";
     if (cancelled) return Flow::proceed;
+    if (!req_clef.empty()) {   // "J <question> <logit> ..." per question, in the spec's order
+        if (head_.logits.empty()) {
+            std::printf("ERR clef: the read gave the head no logits\n");
+            return Flow::next;
+        }
+        std::string line;
+        char num[32];
+        for (size_t q = 0; q < head_.logits.size(); ++q) {
+            line = "J " + std::to_string(q);
+            for (const float v : head_.logits[q]) {
+                std::snprintf(num, sizeof num, " %.9g", (double) v);
+                line += num;
+            }
+            std::printf("%s\n", line.c_str());
+        }
+        head_ = basalt::model::PrefillRequest::Head{};
+        std::fflush(stdout);
+        return Flow::proceed;
+    }
     constexpr uint32_t kHidMagic = 0x31444948u;   // "HID1" little-endian
     const int64_t width = rt_.desc().n_embd;
     if (width <= 0 || (int64_t) hidden_.size() != n * width) {
