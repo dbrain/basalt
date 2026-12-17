@@ -367,14 +367,16 @@ class EngineSlots:
             if any(self.slot_busy[b] and self.slot_owner.get(b) == session for b in self.slot_order):
                 return None
         free = [b for b in self.slot_order if not self.slot_busy[b]]
+        if decision and (self.info or {}).get("slot0_solo"):
+            # only slot 0's admission decodes its first token itself and prints the L line; a slot past 0 takes its
+            # first token from the batch windows (batch_first), with no label logits: the decision waits for slot 0
+            return 0 if 0 in free else None
         if not free or (not decision and len(free) <= getattr(self, "reserve", 0)):   # the reserved slots are the decisions'
             return None
         if getattr(self, "reserve", 0) and (self.info or {}).get("slot0_solo"):
             # slot 0 is the solo session and its read cannot give way (BYIELD): it is the decisions' (short reads), the
             # chats read in the others, where a long read gives way to a decision
-            if decision and 0 in free:
-                return 0
-            if not decision and len(free) > 1:
+            if len(free) > 1:
                 free = [b for b in free if b != 0]
 
         cancelled = getattr(self, "slot_cancelled", None)
