@@ -65,7 +65,7 @@ Timer& read_timer();
 struct LoadOptions {
     int64_t max_tokens = 8192;      ///< --adapter-chunk: the longest chunk an adapter read runs
     uint64_t vram_bytes = 0;        ///< --adapter-vram-mib: the factors kept on the card
-    std::string heat_path;          ///< --adapter-heat: read at load (and written at exit once reads count rows)
+    std::string heat_path;          ///< --adapter-heat: read at load, written at exit
     std::vector<std::pair<int32_t, int32_t>> seed;   ///< the expert profile's ranking: the heat when the file is absent
     int ring = 3;                   ///< staging slots: a layer computes while the next ring - 1 upload
 };
@@ -126,6 +126,8 @@ public:
     /// What the reads so far staged, and the routed rows they counted (the heat).
     uint64_t streamed_bytes() const { return streamed_; }
     double heat_rows() const { return heat_rows_; }
+    /// The heat (routed rows per layer and expert, as loaded plus this run's) to --adapter-heat; true without one.
+    bool save_heat(std::string& err) const;
     /// Layer `layer`'s tensor `role` (expert `expert` of an experts' tensor) on the card; !ok(): none.
     Factor factor(int64_t layer, int role, int64_t expert = 0) const;
     /// Before layer `layer`'s kernels on `cs`: its streamed factors are queued into their slot (unless the slot holds

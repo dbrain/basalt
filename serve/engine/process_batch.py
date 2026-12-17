@@ -7,7 +7,7 @@ import time
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied
 from serve.engine.process_control import DeadlinePassed, ProgressDeadline, ProgressPump, _NO_LINE
-from serve.engine.process_lines import LABELS_KEY, LABELS_OUT_KEY
+from serve.engine.process_lines import LABELS_KEY, LABELS_OUT_KEY, capture_of
 from serve.prompt import PromptText, room_error
 
 
@@ -79,7 +79,8 @@ class EngineBatch:
         def size() -> int:
             return n + len(extra)
 
-        decision = bool(sampling and sampling.get(LABELS_KEY))
+        decision = bool(sampling and sampling.get(LABELS_KEY)) or capture_of(sampling)   # a capture read too
+        capture = capture_of(sampling)   # the engine runs a capture read in slot 0 only
         holder = sampling.get(LABELS_OUT_KEY) if decision else None
 
         def ctl_len() -> int:       # a decision waits as length 0: the shortest, so it goes first and reads give way
@@ -248,7 +249,8 @@ class EngineBatch:
                                         refresh = True
                                         break
                                     if decision:        # a decision takes any free slot, the reserved one too, past the line
-                                        slot = self.pick_slot(meets(), size(), session, pin_session, turns, decision=True)
+                                        slot = self.pick_slot(meets(), size(), session, pin_session, turns, decision=True,
+                                                              capture=capture)
                                         if slot is not None:
                                             self.slot_busy[slot] = True
                                             self.claim_slot(slot, session)
@@ -354,6 +356,7 @@ class EngineBatch:
                         self._ctl_mode, self._ctl_result, self._yielded = "batch", None, None
                         self._ctl_erred = False
                         self._ctl_labels = None
+                        self._ctl_hid = None
                         asked = False
 
                         def ask_yield():    # a shorter request waits: the read gives way at its next chunk boundary
@@ -411,7 +414,7 @@ class EngineBatch:
                             sync_resume(admit0)
                         self._note_first_reused(first, last0)
                         if isinstance(holder, dict):    # still holding the control lines: this DONE and L line are its own
-                            holder.update(labels=self._ctl_labels, slot=slot,
+                            holder.update(labels=self._ctl_labels, hid=self._ctl_hid, slot=slot,
                                           reused=(self.last or {}).get("reused") if isinstance(self.last, dict) else None)
                         phase = "slot" if cont else "none"
                         while pending:

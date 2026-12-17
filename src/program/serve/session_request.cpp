@@ -194,6 +194,7 @@ void SessionRequest::observe_policy(bool from_sfx, bool from_grammar, int n_neur
 }
 
 Flow SessionRequest::decode() {
+    if (capture()) return capture_finish();
     using Host = basalt::core::DecodeHostTiming;
     const Host::Scope scope(basalt::core::diagnostics().decode_timing ? &host_timing_ : nullptr);
     const Flow flow = decode_loop(*this);
@@ -276,10 +277,21 @@ void SessionRequest::retain_image() {
 }
 
 Flow SessionRequest::prompt_end() {
+    // a capture read on an idle engine: the prompt path's loan goes back once its reply is out (after_done), so the reply
+    // does not wait for the expert cache's refill (the next command does, on this thread)
+    if (capture() && !rt_.batch_on()) {
+        end_pending_ = true;
+        return Flow::proceed;
+    }
+    end_prompt_now();
+    return Flow::proceed;
+}
+
+void SessionRequest::end_prompt_now() {
+    end_pending_ = false;
     rt_.session().admissions_follow(runtime_.admit_hold);
     rt_.session().end_prompt();
     rt_.session().admissions_follow(false);
-    return Flow::proceed;
 }
 
 SessionRequest::DoneCounts SessionRequest::done_counts() {

@@ -349,7 +349,7 @@ class EngineSlots:
             return self.waiting + len(self.admission) + (self.turns.depth() if self.turns is not None else 0)
 
     def pick_slot(self, meet: list[int], size: int, session: str | None = None, pin_session: bool = False,
-                  turns=(), prefer: int | None = None, decision: bool = False) -> int | None:
+                  turns=(), prefer: int | None = None, decision: bool = False, capture: bool = False) -> int | None:
         """A free slot for a prompt of `size` tokens (caller holds slot_cv; `meet`: the tokens of it each slot's idle
         conversation covers, as the engine matched them): one of this session's own slots whose conversation this
         prompt continues first (the longest held prefix - a conversation stays where its K/V sits), then an unowned
@@ -367,6 +367,8 @@ class EngineSlots:
             if any(self.slot_busy[b] and self.slot_owner.get(b) == session for b in self.slot_order):
                 return None
         free = [b for b in self.slot_order if not self.slot_busy[b]]
+        if capture:     # a capture read runs in slot 0 on every engine: it waits for slot 0
+            return 0 if 0 in free else None
         if decision and (self.info or {}).get("slot0_solo"):
             # only slot 0's admission decodes its first token itself and prints the L line; a slot past 0 takes its
             # first token from the batch windows (batch_first), with no label logits: the decision waits for slot 0

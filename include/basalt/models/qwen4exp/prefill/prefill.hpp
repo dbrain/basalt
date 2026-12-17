@@ -193,8 +193,9 @@ public:
     /// The next runs are an adapter read (until set off again): the loaded LoRA adapter's deltas (prefill/lora.hpp) go
     /// into the projections.  The routed experts run on this card and its CPU share alone (no peer), on the walks that
     /// take the deltas: MMQ below FP4_MIN_TOKENS, the FP4 group walk, and the fused FP4 walk of a streamed chunk.  A
-    /// layout for such a read: set_adapter_layout.
-    void set_adapter_read(bool lora);
+    /// layout for such a read: set_adapter_layout.  With `hidden` non-null (a capture read) every position's final hidden
+    /// row (the output hyper-connection's read, what a head multiplies: n_embd floats) is appended to it in order.
+    void set_adapter_read(bool lora, std::vector<float>* hidden = nullptr);
     /// Layouts made while this is on (`relayout`, `bytes_needed`, `layout_fits`) are an adapter read's: every routed
     /// row's gate/up and H rows by absolute row (the deltas are indexed so), no non-native fused ring, and the GDN norm's
     /// BF16 rows.  On only around such a read's loan; a layout made under it must be laid out again before another read.

@@ -57,6 +57,7 @@ void Prefill::release() {
     if (impl_->cpu_gu) { cudaFreeHost(impl_->cpu_gu); impl_->cpu_gu = nullptr; }
     if (impl_->cpu_h) { cudaFreeHost(impl_->cpu_h); impl_->cpu_h = nullptr; }
     impl_->cpu_lora_n = 0;
+    if (impl_->hid_pinned) { cudaFreeHost(impl_->hid_pinned); impl_->hid_pinned = nullptr; impl_->hid_pinned_floats = 0; }
     if (impl_->cpu_s) { cudaStreamDestroy(impl_->cpu_s); impl_->cpu_s = nullptr; }
     for (cudaEvent_t* ep : {&impl_->ahead_ev, &impl_->cpu_ev_gu_in})
         if (*ep) { cudaEventDestroy(*ep); *ep = nullptr; }
@@ -160,7 +161,8 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         m.ple_rows[b].resize(T * basalt::kernels::PLE_N_HEADS);
     }
     if (m.guess_host == nullptr) {   // the routing guess of a chunk below stream_all_min(), outside the loan
-        const int64_t rows = std::min<int64_t>(chunk, stream_all_min() - 1) * K;
+        // (sized once for either kind of read: the larger of their sizes)
+        const int64_t rows = std::min<int64_t>(chunk, std::max(g_stream_all_min, capture_stream_all_min()) - 1) * K;
         void* hd = nullptr;
         bool got = rows > 0 && cudaMalloc((void**) &m.guess_ids, (size_t) rows * 4) == cudaSuccess;
         if (got) m.owned.push_back(m.guess_ids);

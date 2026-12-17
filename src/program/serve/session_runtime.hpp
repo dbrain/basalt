@@ -182,6 +182,9 @@ private:
 class SessionRequest final : public Request {
 public:
     explicit SessionRequest(SessionRuntime& runtime) : Request(runtime), rt_(runtime) {}
+    ~SessionRequest() {
+        if (end_pending_) end_prompt_now();   // a capture that ended before its DONE line
+    }
 
     static constexpr bool kSpeculates = true;
     /// Before each decode window, the model's upkeep a batch round runs before its windows (an adaptive expert tier follows
@@ -335,13 +338,20 @@ private:
     void limit_parts() override {
         branch_at_ = -1;
         last_check_ = resume;
-        if (runtime_.o.prompt_cache <= 0 || runtime_.o.prompt_cache_stride <= 0 || ppl != nullptr) return;
+        if (runtime_.o.prompt_cache <= 0 || runtime_.o.prompt_cache_stride <= 0 || ppl != nullptr || capture()) return;
         if (req_ckpt > resume && req_ckpt < n - 1) { branch_at_ = req_ckpt; return; }
         const int64_t shared = runtime_.conversations->shared_start(ids32);
         if (shared - resume >= kBranchMin && n - 1 - shared >= kBranchMin / 2) branch_at_ = shared;
     }
     Flow read_to(int64_t to) override;
     Flow read_windows(int64_t to, int fw);
+    std::string capture_refusal(bool adapter) const override { return rt_.session().capture_refusal(adapter); }
+    // session_capture.cpp
+    /// A capture read's prompt: positions at..to through the model's prompt path, the adapter on with adapter=1, every
+    /// row's final hidden state into hidden_.
+    Flow read_capture(int64_t to);
+    /// A capture read's end in place of the decode: the rows to req_hid (the HID1 file) and the H line.
+    Flow capture_finish();
     basalt::model::Result read_beside(basalt::model::PrefillRequest& pr, bool& failed);
     bool yield_admission();
     Flow slot_bind() override { rt_.set_active(slot_b); return Flow::proceed; }
@@ -354,6 +364,10 @@ private:
     bool slot_leave() override { rt_.set_active(0); return true; }
     void slot_set_sampling(int slot) override { rt_.set_slot_sampling(slot, req_sp); }
     Flow prompt_end() override;
+    void after_done() override {
+        if (end_pending_) end_prompt_now();
+    }
+    void end_prompt_now();
     bool turn_checkpoint_at_last_token() const override { return true; }
     DoneCounts done_counts() override;
     void report_request(const DoneCounts& dc) override { report_expert_counts(dc); }
@@ -383,6 +397,8 @@ private:
     static constexpr int64_t kBranchMin = 1024;
     int64_t branch_at_ = -1;    // a checkpoint where a parked conversation parts from this prompt
     int64_t last_check_ = 0;    // the last position a checkpoint of this read was taken at
+    std::vector<float> hidden_;   // a capture read's rows (n x the model's width, FP32)
+    bool end_pending_ = false;  // a capture read's end_prompt waits for its DONE line (prompt_end)
 };
 
 }  // namespace basalt::program::serve

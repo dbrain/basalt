@@ -706,7 +706,9 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     } mixed_rows_guard{*this, r, has_mixed_images};
     const bool own_table = vis_rope_offset(b) != 0;
     if (mtp_on) mtp.set_rope_offset(mtp.main_store(), vis_rope_offset(b));   // vis_set sets the slot store's offset
-    read_no_split_ = own_table || sp.embd_rows != nullptr;
+    // a capture read takes every token through the prompt path, the prompt's last one too, on the main card alone
+    const bool capture = r.adapter || r.hidden != nullptr;
+    read_no_split_ = own_table || sp.embd_rows != nullptr || capture;
     make_view(view, b);
     sp.set_session(view);   // (it waits for the last read's warm-up of the PLE rows: the tokens below may go)
     // a layer split's later stages read into the slot's own state on their cards too, not their solo session
@@ -716,6 +718,8 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     }
     read_ids_.resize((size_t) last + 1);
     for (size_t i = 0; i < read_ids_.size(); ++i) read_ids_[i] = ids32[i];
+    // a capture read's last row is the prompt's last token: the drafters' next-token reads of it find a pad id past it
+    if (capture) read_ids_.push_back(0);
     const int64_t* ids = read_ids_.data();
     if (mtp_on) {
         mtp.set_ple_session(&view);
@@ -740,7 +744,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     // a short part (the new message of a chat that continues from a checkpoint, the assistant header) goes through the verify
     // windows, S tokens at a time: the batched path has a high fixed cost per run however few tokens it has, and lends slots it must
     // refill after. A part with picture rows needs the batched path, and so does one read while other slots decode in batch windows.
-    const bool window = self != nullptr && !has_mixed_images && r.n_tokens <= o.short_read &&
+    const bool window = self != nullptr && !has_mixed_images && !capture && r.n_tokens <= o.short_read &&
                         read_windows_ok(r.pos, r.pos + r.n_tokens);
     if (!mrope_host.empty() && vis_slot[(size_t) b].range != 0 &&
         !vis_ensure(b, r.pos + r.n_tokens, window, e)) {
@@ -748,6 +752,16 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
         read_no_split_ = false;
         return 1;
     }
+    struct CaptureEnd {
+        Engine& eng;
+        bool on;
+        ~CaptureEnd() {
+            if (on) eng.capture_end();
+        }
+    } capture_end_guard{*this, capture};
+    CaptureMark capture_mark;
+    relayout_ms_ = 0;
+    if (capture) capture_begin(r, capture_mark);
     const auto read_window = [&] {
         // The last batched part is done: hand its loan back before these forced verifier windows. The
         // CPU-backed path can use the cache a batch at a time as the returned slots become resident.
@@ -773,6 +787,13 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     read_no_split_ = false;
     committed = ok;
     claim_guard.set_keep(ok);   // a completed read's claim stays for read_finish; a failed read rolls it back
+    if (ok && capture) {
+        capture_report(r.n_tokens, capture_mark);
+    } else if (ok && after_capture_ && relayout_ms_ > 0) {
+        basalt::log::info("basalt serve", "the prompt path laid out again after a capture read: %.1f ms", relayout_ms_);
+        after_capture_ = false;
+    }
+    if (!ok && capture && !(r.stop && r.stop())) return capture_failed(b, e);
     return ok ? 0 : 1;
 }
 

@@ -4,6 +4,7 @@
 #include "models/qwen4exp/adapter.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "session.hpp"
+#include "basalt/models/qwen4exp/prefill/lora.hpp"
 #include "basalt/model/batch_check.hpp"
 #include "basalt/vision/ffmpeg_api.hpp"
 #include "../../../program/tokenizer/unicode_flags.hpp"
@@ -235,6 +236,13 @@ void Engine::at_exit() {
     for (int st = 0; st < std::max(n_stages, 1); ++st)
         for (const std::string& r : stage_ver(st).route_report()) basalt::log::info("basalt serve", "%s", r.c_str());
     save_profile("exit");   // QUIT, or the server closed stdin
+    if (!o.adapter_heat.empty() && basalt::prefill::lora::adapter().loaded()) {
+        std::string he;
+        if (basalt::prefill::lora::adapter().save_heat(he))
+            basalt::log::info("basalt serve", "adapter heat saved to %s", o.adapter_heat.c_str());
+        else
+            basalt::log::warn("basalt serve", "the adapter heat was not saved: %s", he.c_str());
+    }
 }
 
 // what the server's Monitor tab shows (the server skips unknown lines until READY): the engine's own INFO words
@@ -270,7 +278,17 @@ std::string Engine::info_words() {
                   // the experts held in RAM: the pinned copy, or the arena of all of them; none when the file's pages are read
                   (long long) ((srcp == &src ? (src.complement_ready() ? src.resident_bytes() : 0)
                                              : basalt::kernels::cpu::expert_layout().total) >> 20));
-    return line + kv_room_info;
+    std::string adapter_words;
+    if (const auto& ad = basalt::prefill::lora::adapter(); ad.loaded()) {
+        char aw[256];
+        std::snprintf(aw, sizeof aw, "adapter_mib=%lld adapter_resident_mib=%lld adapter_resident_experts=%lld "
+                      "adapter_expert_units=%lld adapter_stream_mib=%lld ",
+                      (long long) (ad.device_bytes() >> 20), (long long) (ad.resident_bytes() >> 20),
+                      (long long) ad.resident_experts(), (long long) ad.expert_units(),
+                      (long long) (ad.streamed_bytes_per_read() >> 20));
+        adapter_words = aw;
+    }
+    return line + adapter_words + kv_room_info;
 }
 
 // The engine's start: what loaded stays where it is; the verifier, the prompt path, the tiers and the slots' sessions are made

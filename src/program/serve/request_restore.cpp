@@ -115,6 +115,10 @@ Flow Request::restore() {
     in_slot = runtime_.slot0_solo() && slot_b > 0;
     solo_req = in_slot && runtime_.solo_slot > 0;   // decoded here, solo-style, on the slot's own state
     batch_first = in_slot && !solo_req;
+    if (capture() && slot_b > 0) {   // a capture read takes slot 0, the solo session (the server sends it there)
+        std::printf("ERR hid: a capture read runs in slot 0\n");
+        return Flow::next;
+    }
     runtime_.stats.start(slot_b);   // the slot's figures (BDONE's expert counts, the console's XSLOT) are this request's from here
     runtime_.stats_tick(true);
     runtime_.gaps.request_begin(slot_b < 0 ? 0 : slot_b);   // and so is the gap warning tally of its decode gaps
@@ -184,9 +188,12 @@ Flow Request::restore() {
     // the slot this request reads into: its own conversation is `live` already
     own_slot = in_slot ? slot_b : runtime_.slot0_solo() ? 0 : -1;
     // every source checks its own control-vector state: a parked conversation may hold the wanted one when the live
-    // conversation does not
-    if (runtime_.o.prompt_cache > 0) respell_prompt();
-    if (runtime_.o.prompt_cache > 0 && want_cvec == runtime_.cvec_cached) {
+    // conversation does not. A capture read resumes nothing: no live conversation, checkpoint, slot, parked or stored
+    // image (its rows are read with the adapter, or are captured, from token 0); what slot 0 held is parked below like
+    // any outgoing conversation
+    const bool reuse = runtime_.o.prompt_cache > 0 && !capture();
+    if (reuse) respell_prompt();
+    if (reuse && want_cvec == runtime_.cvec_cached) {
         if (runtime_.live_ok && starts_with(runtime_.live, runtime_.live_imgs)) { resume = (int64_t) runtime_.live.size(); from_live = true; }
         for (const ConvCheckpoint& c : runtime_.checks)
             if ((int64_t) c.ids.size() > resume && starts_with(c.ids, c.imgs)) {
@@ -209,7 +216,7 @@ Flow Request::restore() {
         return starts_with(ids, imgs) && runtime_.slot_copy_possible(slot, (int64_t) ids.size());
     };
     SlotStart<ConvCheckpoint> from;
-    if (runtime_.o.prompt_cache > 0 && runtime_.slots_copy_checkpoints()) {
+    if (runtime_.o.prompt_cache > 0 && runtime_.slots_copy_checkpoints() && !capture()) {
         from = slot_start(runtime_.bs, own_slot, want_cvec, resume, runtime_.slots_share_cells() && !in_slot, eligible);
         // The solo session's chain is slot 0's conversation, a source for requests in another slot.
         if (in_slot && runtime_.slot0_solo() && solo_book.cvec == want_cvec)
@@ -220,13 +227,13 @@ Flow Request::restore() {
     slot_tokens = from.tokens;
     slot_ck = from.at;
     slot_chain = from.chain;
-    parked = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec);
+    parked = capture() ? basalt::core::ConversationCache::Match{} : runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec);
 
     in_tokens = parked.tokens;   // where the incoming image continues: the RAM tier's match or the disk's
     in_live = parked.live;
     // the disk tier, when it holds a longer start than every other source: read back cut at its match, after the
     // RAM guard's wait below (the read takes RAM)
-    on_disk = runtime_.disk.enabled() ? runtime_.disk.best(ids32.data(), ids32.size(), runtime_.req_imgs, want_cvec)
+    on_disk = runtime_.disk.enabled() && !capture() ? runtime_.disk.best(ids32.data(), ids32.size(), runtime_.req_imgs, want_cvec)
                        : basalt::core::ConversationStore::Match{};
     from_disk = on_disk.tokens > std::max({resume, slot_tokens, parked.tokens});
     incoming_lent = false;

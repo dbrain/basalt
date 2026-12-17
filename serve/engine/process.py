@@ -85,6 +85,7 @@ from serve.engine.process_lines import (engine_line, frame_pipes,
 from serve.engine.process_lines import AUTO_FLAGS, PreemptClock, conversation_facts, request_err  # noqa: F401
 from serve.engine.process_control import slot_progress  # noqa: F401
 from serve.engine.process_lines import CKPT_KEY, LABELS_KEY, LABELS_OUT_KEY, label_line  # noqa: F401
+from serve.engine.process_lines import ADAPTER_KEY, HID_KEY, capture_keys, capture_of, hid_line  # noqa: F401
 from serve.engine.process_control import EngineControl
 from serve.engine.process_control import WakeEvent, _WAKE, _attach_wake  # noqa: F401
 from serve.engine.process_slots import EngineSlots
@@ -477,6 +478,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineT
             self.reserve = 0
         self._yielded = None                            # (slot, tokens read) of a read that gave way
         self._ctl_erred = False                         # the control lines ended on an ERR
+        self._ctl_hid = None                            # a capture read's H line: {"n": rows, "width": floats a row}
         with self.slot_cv:
             self.ended = False
             self.pump = self._run.start_reader(self._run.read_output, proc, self.slot_cv)
@@ -812,6 +814,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineT
             keys += " labels=" + ",".join(str(int(t)) for t in labels)
             if sampling.get(CKPT_KEY):
                 keys += f" ckpt={int(sampling[CKPT_KEY])}"
+        keys += capture_keys(sampling)
         out = keys + ProcessEngine.projection_key(sampling) + bias_key(sampling.get(BIAS_KEY)) \
             + gram + gp + rk + sfk + logprobs_key(sampling.get(LOGPROBS_KEY))
         if "\r" in out or "\n" in out or "\0" in out:

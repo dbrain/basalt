@@ -578,10 +578,12 @@ std::string Prefill::adapter_read_refusal() {
     }
     return {};
 }
-void Prefill::set_adapter_read(bool lora_on) {
+void Prefill::set_adapter_read(bool lora_on, std::vector<float>* hidden) {
     Impl& m = *impl_;
     m.lora_on = lora_on && lora::adapter().loaded();
-    m.adapter_read = m.lora_on;
+    m.hid_out = hidden;
+    m.hid_pending = 0;
+    m.adapter_read = m.lora_on || m.hid_out != nullptr;
 }
 bool Prefill::layout_is_adapter() const { return impl_->layout_adapter; }
 void Prefill::set_ring_depth(int slots) { g_ring_depth = std::max(STAGE + 1, std::min(slots, kPrefillRingDeep)); }

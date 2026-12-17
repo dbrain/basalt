@@ -51,7 +51,9 @@ Flow Request::read_prompt() {
     // The ids past `reply=N` are the reply this request continues (a thinking budget closed, the reply goes on): no turn
     // begins in them, and a checkpoint there would push out the turn boundary the next turn of the chat needs.
     const int64_t turn_end = req_reply > 0 && req_reply < n ? req_reply : n;
-    turn_at = runtime_.o.prompt_cache > 0 ? turn_boundary(ids, turn_end, resume, runtime_.o.turn_token, runtime_.o.reply_role_token,
+    // a capture read stops nowhere on the way: it keeps no checkpoint (its rows are not a conversation's)
+    const bool parts = runtime_.o.prompt_cache > 0 && !capture();
+    turn_at = parts ? turn_boundary(ids, turn_end, resume, runtime_.o.turn_token, runtime_.o.reply_role_token,
                                                           turn_checkpoint_at_last_token())
                                           : -1;
     // (opt-in) a short turn of --tail-role-token's role right before the new assistant turn (the server's
@@ -68,7 +70,7 @@ Flow Request::read_prompt() {
     // the retention policy pins (conv_cache.hpp), so the next new chat reads only what comes after it.  Only
     // for a system prompt of --prompt-cache-root tokens or more: a small one is cheaper to read again than the
     // extra part costs.
-    root_at = runtime_.o.prompt_cache > 0 && (read_from == 0 || resumed_from0)
+    root_at = parts && (read_from == 0 || resumed_from0)
                   ? root_boundary(ids, turn_at, runtime_.o.turn_token, runtime_.o.reply_role_token, runtime_.o.prompt_cache_root,
                                   runtime_.o.system_role_token)
                   : -1;
@@ -80,7 +82,7 @@ Flow Request::read_prompt() {
     const auto is_pad = [&](int64_t id) {
         return id == runtime_.o.image_pad_id || (runtime_.o.video_pad_id >= 0 && id == runtime_.o.video_pad_id);
     };
-    if (runtime_.o.prompt_cache > 0 && !runtime_.req_imgs.empty()) {
+    if (parts && !runtime_.req_imgs.empty()) {
         int64_t end = runtime_.req_imgs.back().start;
         while (end < n && is_pad(ids[(size_t) end])) ++end;
         const int64_t last = turn_at > 0 ? turn_at : n - 1;
@@ -96,7 +98,8 @@ Flow Request::read_prompt() {
     fold_p0 = n - 1;
     defer_read = -1;
     prompt_parts_begin();
-    for (const int64_t to : {root_at, media_prefix_at, media_at, turn_at, n - 1}) {
+    // a capture read takes the last token through the prompt path too: no window reads it
+    for (const int64_t to : {root_at, media_prefix_at, media_at, turn_at, capture() ? n : n - 1}) {
         if (to <= at) continue;
         const bool time_media = first_token_timing && !runtime_.req_imgs.empty();
         const auto start = time_media ? Clock::now() : Clock::time_point{};

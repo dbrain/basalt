@@ -11,7 +11,7 @@ from serve.api.logprobs import parse_line as logprob_line, token as logprob_toke
 from serve.engine import suspend
 from serve.engine.errors import EngineDied, EngineSilent, WakeBlocked
 from serve.util import vram
-from serve.engine.process_lines import label_line, request_err
+from serve.engine.process_lines import hid_line, label_line, request_err
 
 
 _WAKE = object()
@@ -563,6 +563,11 @@ class EngineControl:
                     continue
                 if line.startswith("L "):                    # a decision's label logits, ahead of its one token
                     self._ctl_labels = label_line(line)
+                    continue
+                if line.startswith("H "):                    # a capture read's file is written: its rows and width
+                    got = hid_line(line)
+                    if got is not None:                      # (else not the engine's H line: left to the log)
+                        self._ctl_hid = got
                     continue
                 if line.startswith("T "):
                     clock.token()

@@ -129,7 +129,7 @@
 "                       factor is copied to the card for each read)\n"
 "  --adapter-heat FILE  the routed rows adapter reads counted per expert: read at start to rank the\n"
 "                       experts' factors for --adapter-vram-mib (default: the expert profile\n"
-"                       ranks them)\n"
+"                       ranks them), written at exit\n"
 "  --suffix-draft N     prompt lookup: draft from an earlier repeat of the last N+ tokens of context\n"
 "                       when it pays (default 3; 0 = MTP only)\n"
 "  --spec N             speculative decoding: verify windows of at most N tokens (the last accepted\n"
