@@ -418,7 +418,20 @@ void Runtime::keep_check(ConvCheckpoint&& c) {
         std::vector<uint64_t> stamps;
         stamps.reserve(checks.size());
         for (const ConvCheckpoint& k : checks) stamps.push_back(k.used);
-        const size_t victim = basalt::program::conv_cache::eviction_victim(stamps.data(), stamps.size(), o.prompt_cache);
+        size_t victim = basalt::program::conv_cache::eviction_victim(stamps.data(), stamps.size(), o.prompt_cache);
+        if (o.prompt_cache_stride > 0 && o.prompt_cache >= 2) {   // the stride's checkpoints thin out before a turn's leaves
+            std::vector<size_t> order(checks.size());
+            for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+            std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return checks[a].ids.size() < checks[b].ids.size(); });
+            std::vector<int64_t> lengths;
+            std::vector<uint8_t> periodic;
+            for (const size_t i : order) {
+                lengths.push_back((int64_t) checks[i].ids.size());
+                periodic.push_back(checks[i].source == ConvCheckpoint::kPeriodic);
+            }
+            const size_t v = basalt::program::conv_cache::stride_victim(lengths.data(), periodic.data(), order.size());
+            if (v < order.size()) victim = order[v];
+        }
         if (ckd_inflight(checks[victim].state_a.data())) {
             ckd_finish();   // a failed save drops its own checkpoint: look again
             continue;
