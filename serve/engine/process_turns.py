@@ -6,7 +6,7 @@ import threading
 import time
 
 from serve.engine.errors import EngineDied
-from serve.engine.process_lines import LABELS_KEY
+from serve.engine.process_lines import LABELS_KEY, LABELS_OUT_KEY
 from serve.engine.turns import DECISION, LONG, SHORT, SHORT_FRESH, Job
 from serve.prompt import PromptText
 
@@ -133,6 +133,9 @@ class EngineTurns:
                 self._carry_run(carry, first, last0, not gave_way)
                 if isinstance(self.last, dict):
                     self.last["labels"] = self._ctl_labels
+                if isinstance(sampling.get(LABELS_OUT_KEY), dict):
+                    sampling[LABELS_OUT_KEY].update(labels=self._ctl_labels,
+                                                    reused=(self.last or {}).get("reused") if isinstance(self.last, dict) else None)
                 self.ctl.release()
                 have_ctl = False
                 turns.done(job, gave_way)
