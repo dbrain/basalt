@@ -128,7 +128,8 @@ Flow SessionRequest::read_to(int64_t to) {
     // A fresh picture may have used the first turn to encode. Its short prompt can ask again after that.
     int yield_slot = runtime_.solo_slot;
     if (yield_slot < 0 && geni && resumed_partial) yield_slot = runtime_.admit_slot;
-    const bool solo_yield = runtime_.o.batch <= 0;   // YIELD: the one session's read ends where it is, its live conversation
+    // YIELD: the one session's read ends where it is, its live conversation (a single slot is the solo session too)
+    const bool solo_yield = runtime_.o.batch <= 1;
     const bool can_yield = (solo_yield || (yield_slot >= 0 && !rt_.bs[(size_t) yield_slot].active)) && runtime_.o.prompt_cache > 0 &&
                            ppl == nullptr && rt_.session().prefill_yieldable();
     // A model whose own read neither gives way nor stops at checkpoints (no PrefillYield, no edge calls) reads a solo prompt in
