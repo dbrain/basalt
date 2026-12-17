@@ -10,7 +10,7 @@ from serve.engine.errors import EngineDied, EngineStartError, EngineStuck, GpuBu
 from serve.util import vram
 from serve.api.grammar import grammar_spec, unenforced
 from serve.config import more_samplers_on
-from serve.service_core import Outcome, RamShort
+from serve.service_core import Outcome, RamShort, concurrent
 
 
 class ServiceLoad:
@@ -184,7 +184,7 @@ class ServiceLoad:
         if not take(self.fifo):
             return None
         # parallel requests do not hold the fifo, so take the control lines too: none is admitted meanwhile
-        ctl = getattr(self.engine, "ctl", None) if getattr(self.engine, "batch", 0) else None
+        ctl = getattr(self.engine, "ctl", None) if concurrent(self.engine) else None
         if ctl is not None and not take(ctl):
             self.fifo.release()
             return None
@@ -422,7 +422,7 @@ class ServiceLoad:
             return Outcome("busy", "the server is shutting down")
         if not self.fifo.acquire(blocking=False):
             return Outcome("busy", "the engine is in use")
-        ctl = getattr(self.engine, "ctl", None) if getattr(self.engine, "batch", 0) else None
+        ctl = getattr(self.engine, "ctl", None) if concurrent(self.engine) else None
         if ctl is not None and not ctl.acquire(blocking=False):
             self.fifo.release()
             return Outcome("busy", "the engine's batch control lines are in use")
@@ -526,7 +526,7 @@ class ServiceLoad:
             return "unsupported"
         if not self.fifo.acquire(blocking=False):
             return "busy"
-        ctl = getattr(self.engine, "ctl", None) if getattr(self.engine, "batch", 0) else None
+        ctl = getattr(self.engine, "ctl", None) if concurrent(self.engine) else None
         if ctl is not None and not ctl.acquire(blocking=False):
             self.fifo.release()
             return "busy"
