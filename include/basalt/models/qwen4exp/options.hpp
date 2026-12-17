@@ -150,7 +150,7 @@ struct Options : CommonOptions {
     /// experts' by heat), out of the expert cache; the rest is copied per layer.  0: every factor is.
     int64_t adapter_vram_mib = model::flag_default::adapter_vram_mib;
     /// --adapter-heat FILE: the routed rows adapter reads counted per layer and expert, read at load to rank the experts'
-    /// factors for the resident share; without it the expert profile ranks them.
+    /// factors for the resident share and written at exit; without it the expert profile ranks them.
     std::string adapter_heat;
 };
 

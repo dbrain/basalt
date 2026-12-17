@@ -49,7 +49,14 @@ bool Request::leave_in_slot() {
 Flow Request::complete() {
     decode_ms = std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
     if (const Flow flow = complete_begin(); flow != Flow::proceed) return flow;
-    if (!cancelled) {
+    if (capture()) {
+        // a capture read's state is no conversation (the adapter's rows, or the last token read as a prompt row): the
+        // slot holds nothing to continue from, and keeps no checkpoint
+        runtime_.live.clear();
+        runtime_.live_imgs.clear();
+        runtime_.live_ok = false;
+        runtime_.checks.clear();
+    } else if (!cancelled) {
         // a prompt stopped halfway leaves the session somewhere between two chunks: nothing to continue from
         // (the checkpoints taken while reading it are still good)
         runtime_.live.swap(consumed);
@@ -121,6 +128,9 @@ Flow Request::complete() {
                 (long long) dc.ram_blobs, (long long) dc.file_blobs, dc.file_mb, (long long) read_n,
                 (long long) dc.offloaded, (long long) windows);
     std::fflush(stdout);
+    // what the reply need not wait for (a capture read's loan back in the expert cache): after its last line, the BADM
+    // below for a batch admission
+    if (runtime_.admit_slot < 0) after_done();
     // Drain the main adaptive pipeline once the reply is out. A peer refill can still own an unpublished slot.
     if (!tiers_settle()) {
         std::printf("ERR an adaptive refill failed\n");
@@ -214,6 +224,7 @@ Flow Request::complete() {
             std::printf("BADM %d %d\n", runtime_.admit_slot, cont ? (batch_first ? 2 : 1) : 0);   // 2: no token yet
         std::fflush(stdout);
         runtime_.admit_slot = -1;
+        after_done();
     }
     if (in_slot && !in_batch) {   // the conversation stays in the slot it ran in (a batch admission's too, ended here)
         slot_state_back(slot_b);

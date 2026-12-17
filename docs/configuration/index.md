@@ -182,7 +182,7 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | `adapter` | engine | file | none | Flash-Next only. A LoRA adapter (`basalt-lora-v1`, such as Clef-2's decision adapter) for the reads that ask for it. Its factors stay in pinned RAM and are copied to the card a layer at a time, beside the share `adapter-vram-mib` keeps there. |
 | `adapter-chunk` | engine | tokens, at least 256 | 8192 | Flash-Next only. The longest prompt chunk a read with the adapter runs. |
 | `adapter-vram-mib` | engine | MiB | 0 (every factor is copied per read) | Flash-Next only. The adapter's factors kept on the card, taken from the expert cache: every dense projection's first, then the routed experts' by heat (`adapter-heat`). |
-| `adapter-heat` | engine | file | the expert profile's ranking | Flash-Next only. The routed rows adapter reads counted per layer and expert, which rank the routed experts' factors for `adapter-vram-mib`. |
+| `adapter-heat` | engine | file | the expert profile's ranking | Flash-Next only. The routed rows adapter reads counted per layer and expert, which rank the routed experts' factors for `adapter-vram-mib`. Read at start, written at exit. |
 | `no-prompt-skip` | engine | switch | off | DeepSeek only. Run every row through every layer. Slower; the same math. [precision](../precision/deepseek41.md#prompt-skip) |
 
 ## Drafting

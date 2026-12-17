@@ -185,6 +185,11 @@ struct PrefillRequest {
     /// be saved in the order of its stream; false fails the read. A model without chunk edges never calls it.
     std::function<bool(int)> edge;
     int cut = 0;                         ///< a chunk ends after this many tokens, 0 for none (a model without `edge` may ignore it)
+    /// A capture read (capture_refusal): the whole prompt through the prompt path, every token of it, with the model's
+    /// adapter on its projections when `adapter`; `hidden`, when set, gets every row's final hidden state appended (FP32,
+    /// the model's width each).  The slot's state after it is not a conversation: the engine resumes nothing from it.
+    bool adapter = false;
+    std::vector<float>* hidden = nullptr;
 };
 
 /// Model-owned per-conversation state (recurrent state, KV, windows).
@@ -213,6 +218,11 @@ public:
     virtual bool prefill_mixed_images() const { return false; }
     /// Preferred token span when coalescing mixed text + image blocks (0: engine default).
     virtual int prefill_mixed_chunk_rows() const { return 0; }
+    /// Why this session cannot take a capture read now (PrefillRequest::adapter / hidden), empty when it can.
+    virtual std::string capture_refusal(bool adapter) const {
+        (void) adapter;
+        return "this model does not capture hidden states";
+    }
     /// The rows a decode_batch call holds in all; 0: this model's sessions do not batch their windows.
     virtual int batch_rows() const { return 0; }
     /// The rows one batch window may hold: what decode_batch accepts. A model whose packing cap (batch_rows) can move between

@@ -23,6 +23,7 @@ public:
     int64_t prefill_between_min_rows() const override { return 2 * kBetweenRows; }
     bool prefill_mixed_images() const override { return !e_.mrope_host.empty(); }
     int prefill_mixed_chunk_rows() const override { return (int) std::max<int64_t>(e_.o.prefill_chunk, 0); }
+    std::string capture_refusal(bool adapter) const override;
     basalt::model::Result prepare() override;
     int batch_rows() const override;
     int batch_capacity() const override;

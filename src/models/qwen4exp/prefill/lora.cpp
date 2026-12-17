@@ -386,6 +386,11 @@ void Adapter::end_layer(int64_t layer, cudaStream_t cs) {
         (void) cudaEventRecord(used_[(size_t) layer % slot_.size()], cs);
 }
 
+bool Adapter::save_heat(std::string& err) const {
+    if (!loaded() || heat_path_.empty()) return true;
+    return write_heat(heat_path_, dims_.n_layers, std::max<int64_t>(dims_.n_expert, 1), heat_, err);
+}
+
 Adapter& adapter() {
     static Adapter a;   // never freed: the process ends with it (its device memory goes with the context)
     return a;

@@ -19,6 +19,14 @@ int Prefill::Run::Chunk::finish() {
         owner.stats_.experts_dma += iss_dma;
     }
     owner.stats_.tokens += T;
+    if (m.hid_pending > 0 && m.hid_out != nullptr) {   // a capture read's rows (capture_hidden), once the chunk has run
+        if (cudaStreamSynchronize(m.cs) != cudaSuccess) {
+            err = std::string("prefill: the hidden-state capture: ") + cudaGetErrorString(cudaGetLastError());
+            return -1;
+        }
+        m.hid_out->insert(m.hid_out->end(), m.hid_pinned, m.hid_pinned + (size_t) (m.hid_pending * N));
+        m.hid_pending = 0;
+    }
     // the rows leave the chunk in FP32: to the next stage, to the chunk callback, or kept for the next run
     if (owner.next_ != nullptr || owner.on_chunk) r_widen(m.Rb, T * D, m.cs);
     core::progress_at("reading the prompt (batched): finishing the chunk from token", p0);
