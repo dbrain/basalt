@@ -104,6 +104,7 @@ Flow SessionRequest::prepare_image() {
 // pictures as rows, then the checkpoint of a turn or root part.
 Flow SessionRequest::read_to(int64_t to) {
     if (at == read_from) rt_.prefault_during_prefill(n, rt_.active_slot());
+    if (capture()) return read_capture(to);
     // A shorter admitted request can still owe its first windows. Give it a bounded turn before the parked read.
     if (at == read_from && resumed_partial && rt_.session().prefill_yieldable()) {
         if (!prompt_first_windows(rt_.bs, [&] { return runtime_.halted(); },

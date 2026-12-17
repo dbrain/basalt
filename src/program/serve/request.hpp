@@ -65,6 +65,12 @@ protected:
     int req_logprobs{};   // logprobs=K: a P line ahead of every sent pick, with the K likeliest tokens (-1: off)
     std::vector<int32_t> req_labels{};   // labels=a,b,..: the first pick's raw head logits at these ids, on an L line ahead of it
     int64_t req_ckpt{};   // ckpt=P: a checkpoint of the prompt at P tokens, where other prompts will part from it
+    // adapter=1 hid=<path>: a capture read (PrefillRequest::adapter / hidden) - every prompt token through the prompt path
+    // (the model's adapter on its projections with adapter=1), every row's final hidden state written to <path>, no token
+    // generated; nothing is resumed from or kept for later requests
+    bool req_adapter{};
+    std::string req_hid{};
+    bool capture() const { return !req_hid.empty(); }
     std::vector<float> req_bias{};
     std::string emb_path{};
     std::vector<int64_t> ids{};
@@ -181,6 +187,11 @@ protected:
     Flow complete();
     template <class B> Flow decode_loop(B& b);
     virtual bool parse_begin() { return true; }
+    /// Why this engine cannot take a capture read now (empty: it can).
+    virtual std::string capture_refusal(bool adapter) const {
+        (void) adapter;
+        return "this engine does not capture hidden states";
+    }
     virtual float default_relax() const { return 0.0f; }
     // ---- the end of a request
     virtual Flow complete_begin() { return Flow::proceed; }
@@ -202,6 +213,8 @@ protected:
     virtual void prompt_parts_begin() {}
     virtual Flow read_to(int64_t to) = 0;
     virtual Flow prompt_end() { return Flow::proceed; }
+    /// Right after the request's DONE line is out: work its reply need not wait for.
+    virtual void after_done() {}
     /// A template whose turn token opens the user's turn: the turn's checkpoint sits before the prompt's last token.
     virtual bool turn_checkpoint_at_last_token() const { return false; }
     // ---- restoring a conversation: what it does to the model's sessions.  Per request.

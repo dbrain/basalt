@@ -9,6 +9,7 @@
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/models/qwen4exp/shape.hpp"
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
+#include "basalt/core/diag.hpp"
 #include <algorithm>
 #include <chrono>
 #include <string>
@@ -53,7 +54,20 @@ constexpr int RING_MAX = 384;           // the arrays; the ring itself is ring_s
 // The chunk size from which every expert streams: below it only the routed experts are staged.  Staging every
 // non-resident expert costs the same whatever the chunk, so it pays only once most of them are routed anyway.
 extern int64_t g_stream_all_min;
-inline int64_t stream_all_min() { return g_stream_all_min; }
+// Prefill::set_adapter_layout: the layouts made now are an adapter read's (every routed row's gate/up and H rows by
+// absolute row, the GDN norm's rows)
+extern bool g_adapter_layout;
+// A capture read's size is smaller: its CPU share also computes the deltas of the experts it holds, so the routed walk
+// costs more per chunk and streaming every expert pays sooner.  Measured on one card at 14.3 GB/s (plain reads cross
+// over near 6.4k tokens, capture reads near 5.1k): 0.7 of the plain size, in steps of 256.  `--exp
+// capture_stream_all_min=N` sets it.
+inline int64_t capture_stream_all_min() {
+    static const int64_t set = (int64_t) core::exp_flag("capture_stream_all_min", 0);
+    if (set > 0) return set;
+    return std::max<int64_t>(Prefill::kStreamAllMinDefault, (g_stream_all_min * 7 / 10 + 255) / 256 * 256);
+}
+// the layouts being made (an adapter read's under Prefill::set_adapter_layout) take their kind's size
+inline int64_t stream_all_min() { return g_adapter_layout ? capture_stream_all_min() : g_stream_all_min; }
 // The streamed ring's slots (one whole expert blob each, the same for every pack).  g_ring_depth caps the depth the
 // next layout is laid out with (a prompt read beside decoding slots lends fewer cache slots with a shallower ring).
 constexpr int kPrefillRing = 256;

@@ -92,12 +92,47 @@ def relay_auto_flags(line: str) -> bool:
 
 # First words of the stdout lines the server reads (or knowingly ignores); any other line is the engine talking to
 # its log, such as a device-side trap message.
-PROTOCOL_LINES = (AUTO_FLAGS, "INFO ", "CONV ", "READY", "T ", "P ", "L ", "PP ", "PL ", "PT ", "RESUME ", "REUSED ", "DONE", "ERR",
+PROTOCOL_LINES = (AUTO_FLAGS, "INFO ", "CONV ", "READY", "T ", "P ", "L ", "PP ", "PL ", "PT ", "RESUME ", "REUSED ", "DONE", "ERR", "H ",
                   "PROMPT ", "PMATCH ", "BADM ", "BWAIT ", "BT ", "BP ", "BDONE ", "YIELDED ", "VRAM ", "TRACE ", "CACHE ", "ENC ", "VIDEO ") + CONSOLE_LINES
 
 
 LABELS_KEY, CKPT_KEY = "_labels", "_ckpt"   # sampling keys of a decision: its label ids, the tokens its state takes
 LABELS_OUT_KEY = "_labels_out"   # a decision's own results: its label logits and reused tokens, never the shared `last`
+# sampling keys of a capture read: the adapter on its projections, and the file every row's final hidden state goes to
+# (an absolute path without spaces); the engine generates nothing and says "H <rows> <width>" once the file is there
+ADAPTER_KEY, HID_KEY = "_adapter", "_hid"
+CAPTURE_KEYS = ((HID_KEY, "hid"),)   # the sampling key of each kind of capture read, and its engine key
+
+
+def capture_of(sampling) -> bool:
+    """Whether a request is a capture read: slot 0, nothing generated."""
+    return bool(sampling and any(sampling.get(key) for key, _ in CAPTURE_KEYS))
+
+
+def capture_keys(sampling) -> str:
+    """The engine keys of a capture read (` adapter=1 hid=<path>`), empty for any other request."""
+    keys = ""
+    for key, word in CAPTURE_KEYS:
+        path = sampling.get(key)
+        if not path:
+            continue
+        path = str(path)
+        if any(c.isspace() for c in path):
+            raise ValueError(f"the {word}= file's path has whitespace")
+        if sampling.get(ADAPTER_KEY) and " adapter=1" not in keys:
+            keys += " adapter=1"
+        keys += f" {word}={path}"
+    return keys
+
+
+def hid_line(line: str) -> dict | None:
+    """`H <rows> <width>`: a capture read's file is written; None for a line that is not one."""
+    parts = line.split()
+    try:
+        rows, width = int(parts[1]), int(parts[2])
+    except (IndexError, ValueError):
+        return None
+    return {"n": rows, "width": width}
 
 
 def label_line(line: str) -> dict:

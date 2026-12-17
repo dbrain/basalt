@@ -8,7 +8,7 @@ from serve.api.logprobs import parse_line as logprob_line, token as logprob_toke
 from serve.engine.errors import EngineDied, EngineError
 from serve.prompt import PromptText
 from serve.engine.process_control import PP_CHUNK_MAX, PP_FLOOR_TOK_S, PP_SLACK, _WAKE, _attach_wake
-from serve.engine.process_lines import request_err
+from serve.engine.process_lines import capture_of, request_err
 
 
 class EngineSolo:
@@ -41,6 +41,8 @@ class EngineSolo:
                                                pin_session, stamps)
 
     def _generate_once(self, ids, max_new, sampling, cancel, embeddings, session, stop_soon, pin_session, stamps=None):
+        if capture_of(sampling):
+            max_new = max(1, int(max_new))   # a capture read generates nothing, but the admission (BGEN) needs max_new >= 1
         if not self.alive():
             raise EngineDied("the engine is unavailable; this request was not sent")
         text = ids if isinstance(ids, PromptText) else None

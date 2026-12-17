@@ -82,6 +82,7 @@ from serve.engine.process_lines import (AUTO_FLAGS, PreemptClock, conversation_f
                                         stamped_writer)
 from serve.engine.process_lines import request_err  # noqa: F401
 from serve.engine.process_lines import CKPT_KEY, LABELS_KEY, LABELS_OUT_KEY, label_line  # noqa: F401
+from serve.engine.process_lines import ADAPTER_KEY, HID_KEY, capture_keys, capture_of, hid_line  # noqa: F401
 from serve.engine.process_control import EngineControl
 from serve.engine.process_control import WakeEvent, _WAKE, _attach_wake  # noqa: F401
 from serve.engine.process_slots import EngineSlots
@@ -451,6 +452,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineT
         self.gen = self.__dict__.get("gen", 0) + 1      # which engine process this is
         self._yielded = None                            # (slot, tokens read) of a read that gave way
         self._ctl_erred = False                         # the control lines ended on an ERR
+        self._ctl_hid = None                            # a capture read's H line: {"n": rows, "width": floats a row}
         self.console = ConsoleLines()                   # this process's XSLOT and XMAP figures
         self.preempts = PreemptClock()                  # this process's slot-seconds preempted
         self.conversation_totals = None
@@ -856,6 +858,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineT
             keys += " labels=" + ",".join(str(int(t)) for t in labels)
             if sampling.get(CKPT_KEY):
                 keys += f" ckpt={int(sampling[CKPT_KEY])}"
+        keys += capture_keys(sampling)
         return keys + ProcessEngine.projection_key(sampling) + bias_key(sampling.get(BIAS_KEY)) \
             + gram + gp + rk + sfk + logprobs_key(sampling.get(LOGPROBS_KEY))
 

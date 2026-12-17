@@ -172,6 +172,7 @@ add_library(model_qwen4exp_prefill STATIC src/models/qwen4exp/prefill/gemm.cu sr
   src/models/qwen4exp/prefill/expert_stream.cpp
   src/models/qwen4exp/prefill/combine.cpp
   src/models/qwen4exp/prefill/handoff.cpp
+  src/models/qwen4exp/prefill/capture.cpp
   src/models/qwen4exp/prefill/lora_file.cpp
   src/models/qwen4exp/prefill/lora.cpp
   src/models/qwen4exp/prefill/lora.cu
