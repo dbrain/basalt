@@ -171,6 +171,8 @@ add_library(model_qwen4exp_prefill STATIC src/models/qwen4exp/prefill/gemm.cu sr
   src/models/qwen4exp/prefill/peer_experts.cpp
   src/models/qwen4exp/prefill/expert_stream.cpp
   src/models/qwen4exp/prefill/combine.cpp
-  src/models/qwen4exp/prefill/handoff.cpp)
+  src/models/qwen4exp/prefill/handoff.cpp
+  src/models/qwen4exp/prefill/lora_file.cpp
+  src/models/qwen4exp/prefill/lora.cpp)
 target_include_directories(model_qwen4exp_prefill PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
 target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_engine prefill_mxfp8 cublas_library ${_gpu_runtime_target})

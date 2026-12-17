@@ -1,5 +1,5 @@
 // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
-// table sha256 5fb158460a6faa9582b78dac9d47b94c6695660d2413b2ea2246694cc44357b2
+// table sha256 73475b073352f89e3fe370093dfa54fc243d70c2ada2d1b0f8fa51030891b980
 // models sha256 27409313a9addd8fc6878fe9d43672ffdec8bb84d9696dfe6da0c7adc59bfab1
 //
 // BASALT_FLAG(id, name, kind, common, eq, models, min_models, min, choices, error, area)
@@ -12,6 +12,10 @@
 BASALT_FLAG(adapt_decay, "--adapt-decay", F64, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(adapt_every, "--adapt-every", Int, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(adapt_swaps, "--adapt-swaps", Int, false, false, 0x1, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(adapter, "--adapter", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(adapter_chunk, "--adapter-chunk", I64, false, false, 0x1, 0x1ff, 256, "", "", "basalt")
+BASALT_FLAG(adapter_heat, "--adapter-heat", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(adapter_vram_mib, "--adapter-vram-mib", I64, false, false, 0x1, 0x1ff, 0, "", "", "basalt")
 BASALT_FLAG(checkpoint_pool_mib, "--checkpoint-pool-mib", CountMib, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(control_vector, "--control-vector", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(control_vector_layer_range, "--control-vector-layer-range", Custom, false, false, 0x1, 0x0, 0, "", "", "basalt")

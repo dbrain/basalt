@@ -54,6 +54,10 @@ if(BUILD_TESTING)
     basalt_gpu_test(NAME prefill_layout_${_mode} COMMAND prefill_layout_test ${_mode})
     set_tests_properties(prefill_layout_${_mode} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   endforeach()
+  # the LoRA adapter file: its header, its checks against the model, the codes' values, the residency plan and its heat
+  add_executable(prefill_lora_file_test tests/models/qwen4exp/prefill/prefill_lora_file_test.cpp)
+  target_link_libraries(prefill_lora_file_test PRIVATE model_qwen4exp_prefill ${_gpu_runtime_target})
+  basalt_cpu_test(NAME prefill_lora_file_test COMMAND prefill_lora_file_test)
   # a stale residency entry in each fused path: the refusal, in the streamed walk's words
   add_executable(prefill_fused_refusal_test tests/models/qwen4exp/prefill/prefill_fused_refusal_test.cpp)
   target_include_directories(prefill_fused_refusal_test PRIVATE src)

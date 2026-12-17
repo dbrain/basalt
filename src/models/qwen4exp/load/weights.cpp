@@ -7,6 +7,7 @@
 #include <cuda_runtime.h>
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
 #include "basalt/models/qwen4exp/decode/dmtp.hpp"
+#include "basalt/models/qwen4exp/prefill/lora.hpp"
 
 namespace basalt::models::qwen4exp::generate {
 
@@ -218,6 +219,36 @@ int weights(Context& context) {
         std::string ce;
         if (!cli::load_control_vectors(o, g, cvec_summary, ce)) {
             basalt::log::error("basalt generate", "control vector: %s", ce.c_str());
+            return 2;
+        }
+    }
+    // --adapter: its staging on the card before the expert cache is sized from what is left, its file in pinned RAM
+    if (!o.adapter_path.empty()) {
+        namespace lora = basalt::prefill::lora;
+        lora::ModelDims d;
+        d.n_layers = g.n_layers;
+        d.embd = g.n_embd;
+        d.value = g.ssm_state_size * g.ssm_v_heads;
+        d.conv = 2 * g.ssm_state_size * g.ssm_k_heads + d.value;
+        d.v_heads = g.ssm_v_heads;
+        d.attn_in = g.n_head * g.head_dim;
+        d.q_out = 2 * d.attn_in;
+        d.kv_out = g.n_head_kv * g.head_dim;
+        d.shared_ff = g.ffn_width();
+        d.ff = g.n_ff;
+        d.n_expert = g.n_expert;
+        d.k_used = g.n_expert_used;
+        d.qsa.resize((size_t) g.n_layers);
+        for (int64_t l = 0; l < g.n_layers; ++l) d.qsa[(size_t) l] = basalt::core::is_qsa_layer(g, l) ? 1 : 0;
+        lora::LoadOptions lo;
+        lo.max_tokens = o.adapter_chunk;
+        lo.vram_bytes = (uint64_t) std::max<int64_t>(0, o.adapter_vram_mib) << 20;
+        lo.heat_path = o.adapter_heat;
+        // without a heat file the expert profile ranks the routed experts' factors
+        if (context.profile != nullptr) lo.seed = *context.profile;
+        std::string ae;
+        if (!lora::adapter().load(o.adapter_path, d, lo, ae)) {
+            basalt::log::error("basalt generate", "--adapter: %s", ae.c_str());
             return 2;
         }
     }
