@@ -6,6 +6,7 @@ import time
 
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied
+from serve.engine.process_lines import LABELS_KEY, LABELS_OUT_KEY
 from serve.prompt import PromptText, room_error
 
 
@@ -77,6 +78,12 @@ class EngineBatch:
         def size() -> int:
             return n + len(extra)
 
+        decision = bool(sampling and sampling.get(LABELS_KEY))
+        holder = sampling.get(LABELS_OUT_KEY) if decision else None
+
+        def ctl_len() -> int:       # a decision waits as length 0: the shortest, so it goes first and reads give way
+            return 0 if decision else size()
+
         def ref() -> str:           # where a GEN line has its ids
             return f"#{handle}" + ("+" + ",".join(str(int(t)) for t in extra) if extra else "")
 
@@ -108,7 +115,7 @@ class EngineBatch:
                     self.last["effective_cap"] = cap_limit
                 if eff_prompt is not None:
                     self.last["effective_prompt"] = eff_prompt
-        ok = yield from self._take_control(cancel, size())
+        ok = yield from self._take_control(cancel, ctl_len())
         if not ok:
             return
         holding, born = True, self.gen                  # born: engine generation holding the control lines
@@ -125,7 +132,7 @@ class EngineBatch:
             attach()
             while True:   # loops when a request alone in a slot returns to solo
                 if not holding:
-                    ok = yield from self._take_control(cancel, size())
+                    ok = yield from self._take_control(cancel, ctl_len())
                     if not ok:
                         return
                     holding, born = True, self.gen
@@ -232,8 +239,16 @@ class EngineBatch:
                                            for b in self.slot_order):
                                         refresh = True
                                         break
+                                    if decision:        # a decision takes any free slot, the reserved one too, past the line
+                                        slot = self.pick_slot(meets(), size(), session, pin_session, turns, decision=True)
+                                        if slot is not None:
+                                            self.slot_busy[slot] = True
+                                            self.claim_slot(slot, session)
+                                            slot_gen = self.gen
+                                            self.slot_cv.notify_all()
+                                            break
                                     # a request not yet entitled to ask for room holds no place in the slot line
-                                    if self.admission.room_may_ask(place, self.slot_ends, not any(self.slot_busy)):
+                                    elif self.admission.room_may_ask(place, self.slot_ends, not any(self.slot_busy)):
                                         if ticket is None:
                                             ticket = self.admission.join(session if pin_session else None)
                                     elif ticket is not None:
@@ -265,14 +280,14 @@ class EngineBatch:
                                         return
                             if refresh:
                                 if not holding:
-                                    ok = yield from self._take_control(cancel, size())
+                                    ok = yield from self._take_control(cancel, ctl_len())
                                     if not ok:
                                         return
                                     holding, born = True, self.gen
                                 attach()
                                 continue
                         if not holding:                         # waited for the slot: take the control lines again
-                            ok = yield from self._take_control(cancel, size())
+                            ok = yield from self._take_control(cancel, ctl_len())
                             if not ok:
                                 return
                             holding, born = True, self.gen
@@ -290,7 +305,7 @@ class EngineBatch:
                             holding = False
                             with self.slot_cv:
                                 ctl_epoch = self.ctl_epoch
-                            ok = yield from self._take_control(cancel, size(), after_epoch=ctl_epoch)
+                            ok = yield from self._take_control(cancel, ctl_len(), after_epoch=ctl_epoch)
                             if not ok:
                                 return
                             holding, born = True, self.gen
@@ -326,11 +341,12 @@ class EngineBatch:
                         phase = "admit"
                         self._ctl_mode, self._ctl_result, self._yielded = "batch", None, None
                         self._ctl_erred = False
+                        self._ctl_labels = None
                         asked = False
 
                         def ask_yield():    # a shorter request waits: the read gives way at its next chunk boundary
                             nonlocal asked
-                            if (not asked and can_yield() and yields < self.YIELDS_MAX and
+                            if (not asked and can_yield() and (yields < self.YIELDS_MAX or self._decision_waiting()) and
                                     self._shorter_waiting(size())):
                                 self._send(f"BYIELD {slot}")
                                 asked = True
@@ -382,6 +398,9 @@ class EngineBatch:
                         if not yielded_here:
                             sync_resume(admit0)
                         self._note_first_reused(first, last0)
+                        if isinstance(holder, dict):    # still holding the control lines: this DONE and L line are its own
+                            holder.update(labels=self._ctl_labels,
+                                          reused=(self.last or {}).get("reused") if isinstance(self.last, dict) else None)
                         phase = "slot" if cont else "none"
                         while pending:
                             t = pending.pop(0)
