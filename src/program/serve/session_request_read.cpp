@@ -154,6 +154,11 @@ Flow SessionRequest::read_to(int64_t to) {
     const bool solo_yield = runtime_.o.batch <= 0;   // YIELD: the one session's read ends where it is, its live conversation
     const bool can_yield = (solo_yield || (yield_slot >= 0 && !rt_.bs[(size_t) yield_slot].active)) && runtime_.o.prompt_cache > 0 &&
                            ppl == nullptr && rt_.session().prefill_yieldable();
+    // A model whose own read neither gives way nor stops at checkpoints (no PrefillYield, no edge calls) reads a solo prompt in
+    // chunks of the checkpoint stride instead, ending one where a parked conversation parts from the prompt: the periodic
+    // checkpoints and YIELD go between the chunks.
+    const int64_t solo_chunk = solo_yield && !rt_.session().prefill_yieldable() && runtime_.o.prompt_cache > 0 && ppl == nullptr
+                                   ? runtime_.o.prompt_cache_stride : 0;
     const auto yield_requested = [&] {
         if (solo_yield) return runtime_.yield_req.load();
         std::lock_guard<std::mutex> lock(runtime_.in_mu);
@@ -285,9 +290,13 @@ Flow SessionRequest::read_to(int64_t to) {
                                                     runtime_.o.prompt_cache);
             const bool batch_running = rt_.batch_running();
             const int alone_rows = gridded && !batch_running ? rt_.session().prefill_alone_rows() : 0;
-            const PromptGridSlice gs = plan_prompt_grid(
+            PromptGridSlice gs = plan_prompt_grid(
                 at, text_end, gridded, batch_running, rt_.session().prefill_window_rows(), alone_rows,
                 rt_.session().prefill_beside_rows(), one_part, rt_.session().prefill_alone_min_rows());
+            if (solo_chunk > 0 && gs.grid == 0) {
+                gs.end = std::min(text_end, (at / solo_chunk + 1) * solo_chunk);
+                if (branch_at_ > at && branch_at_ < gs.end) gs.end = branch_at_;
+            }
             const int grid = gs.grid;
             const int64_t end = gs.end;
             basalt::model::PrefillRequest pr;
@@ -351,6 +360,20 @@ Flow SessionRequest::read_to(int64_t to) {
                 return park_prompt(give_way.chunk_rows);
             }
             if (beside && r.ok()) progress_line("PP", end);
+            if (solo_chunk > 0 && r.ok() && !runtime_.halted() && end < text_end) {
+                at = end;
+                if (pr.edge && !pr.edge((int) (end - base))) {
+                    std::printf("ERR saving a conversation checkpoint failed: %s\n", runtime_.err.c_str());
+                    return Flow::error;
+                }
+                runtime_.pp_reached = std::max(runtime_.pp_reached, at);
+                progress_line("PP", at);
+                if (n - 1 - at > kWindowReadMax && yield_requested()) {
+                    rt_.session().end_prompt();
+                    return park_prompt(0);
+                }
+                continue;
+            }
             if (!runtime_.halted()) {
                 at = end;
                 resumed_chunk = 0;
