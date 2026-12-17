@@ -154,6 +154,8 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
                      "prompt_tokens_details": {"cached_tokens": min(x.get("reused") or 0, len(ids))},
                      # the completion tokens spent thinking, as /v1/responses reports them
                      "completion_tokens_details": {"reasoning_tokens": x.get("reasoning_tokens", 0)}}
+            if x.get("timings"):
+                usage.update(usage_times(x["timings"]))
             last = chunk({}, finish)
             last["usage"] = None if include_usage else usage
             if x.get("timings"):
@@ -162,6 +164,14 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
             if include_usage:                          # OpenAI's shape: the counts in a chunk of their own
                 yield {"id": cid, "object": "chat.completion.chunk", "created": created, "model": model,
                        "choices": [], "usage": usage}
+
+
+def usage_times(t: dict) -> dict:
+    """The seconds and rates of a request beside its token counts (TabbyAPI's usage fields)."""
+    prompt_s, decode_s = t["prompt_ms"] / 1000, t["predicted_ms"] / 1000
+    return {"prompt_time": round(prompt_s, 3), "prompt_tokens_per_sec": t.get("prompt_per_second"),
+            "completion_time": round(decode_s, 3), "completion_tokens_per_sec": t.get("predicted_per_second"),
+            "total_time": round(prompt_s + decode_s, 3)}
 
 
 def _is_json(text: str) -> bool:

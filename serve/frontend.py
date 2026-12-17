@@ -753,7 +753,7 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
         kwargs["enable_thinking"] = False
     if kwargs.get("enable_thinking") is False:
         kwargs = {"enable_thinking": False}
-    kwargs.update(preserve_kwargs(template_kw.get("preserve_reasoning")))
+    kwargs.update(preserve_kwargs(template_kw.get("preserve_reasoning", template_kw.get("preserve_thinking"))))
     return _late_system_to_user(messages), tools, kwargs
 
 
