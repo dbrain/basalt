@@ -83,14 +83,14 @@ bool Prefill::Run::Chunk::Experts::fp4_fused() {
         b.n_embd = (int) N; b.ff = (int) FF;
         if (tma) b.dm16 = reinterpret_cast<uint16_t*>(m.Dm);
         b.delta16 = delta16;
-        if (m.lora_on) {   // the batch's tail scales, for the adapter's down step
-            int32_t ex[fp4::kMaxBatch];
-            for (int i = 0; i < b.n; ++i) ex[i] = e0 + i;
-            lora::adapter().experts_tails(b.blob, ex, b.n, b.tail_off, m.cs);
-        }
         if (k > k0) {
             wait_issued(k - 1);
             cudaStreamWaitEvent(m.cs, m.copied[(k - 1) % (size_t) m.ring], 0);
+        }
+        if (m.lora_on) {   // the batch's tail scales, for the adapter's down step, once its blob has landed
+            int32_t ex[fp4::kMaxBatch];
+            for (int i = 0; i < b.n; ++i) ex[i] = e0 + i;
+            lora::adapter().experts_tails(b.blob, ex, b.n, b.tail_off, m.cs);
         }
         core::progress_beat();
         fp4::run_batch(b, m.cs);
