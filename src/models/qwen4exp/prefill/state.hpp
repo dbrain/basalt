@@ -116,6 +116,12 @@ struct Prefill::Impl {
     // An adapter read (set_adapter_read): the routed experts on the walks that take the deltas, on this card and its CPU
     // share alone; `lora_on`: the adapter's deltas added
     bool adapter_read = false, lora_on = false;
+    // a capture read (`hid_out`): every position's final hidden row appended; capture_hidden copies a chunk's rows into
+    // hid_pinned on the stream and Chunk::finish appends them
+    std::vector<float>* hid_out = nullptr;
+    float* hid_pinned = nullptr;
+    size_t hid_pinned_floats = 0;
+    int64_t hid_pending = 0;
     // the layout carve() made last was an adapter read's (Prefill::layout_is_adapter)
     bool layout_adapter = false;
     // The grouping tables in mapped pinned memory, [ids | slot | src] of T_max * K each, then the MMQ bounds: kernels

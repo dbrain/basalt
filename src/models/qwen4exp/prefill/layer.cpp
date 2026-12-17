@@ -254,6 +254,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
                 }
                 break;
             }
+    if (m.hid_out != nullptr && l + 1 == LE && LE == g.n_layers && owner.next_ == nullptr && !capture_hidden()) return false;
     return true;
 }
 

@@ -71,9 +71,6 @@ constexpr int64_t kPeerSlowRows = 2559;
 // x1.26 at 256 tokens, x1.13 at 512, x1.00 at 768 and x0.85 at 1,000 against the main card alone.
 constexpr int64_t kPeerNoFp4Rows = 767;
 constexpr size_t al256(size_t v) { return (v + 255) & ~(size_t) 255; }
-// Prefill::set_adapter_layout: the layouts made now are an adapter read's (every routed row's gate/up and H rows by
-// absolute row, the GDN norm's rows)
-extern bool g_adapter_layout;
 
 struct Fp4Ptrs {
     uint8_t *a4x, *a4h;

@@ -6,6 +6,7 @@
 #include "prompt_read.hpp"
 #include "slot_read.hpp"
 
+#include <chrono>
 #include <system_error>
 
 namespace basalt::models::qwen4exp::serve {
@@ -329,6 +330,20 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
     // `auto:N` and a fixed N keep the operator's number.  (Chunking changes the GEMM tiles and so the rounding of
     // a prompt's K/V; the answers can differ from another chunking by greedy near-ties.)
     int64_t cap = rt_.read_cap();
+    // a capture read: the adapter layout's chunk, at most --adapter-chunk (the adapter's scratch rows) and what the loan
+    // planned for the configured chunk holds of the bigger layout (lend never takes a slot below p.first)
+    if (rt_.capture_read_) {
+        cap = std::min<int64_t>(cap, std::max<int64_t>(256, rt_.o.adapter_chunk));
+        if (rt_.pf_parts.size() == 1 && rt_.pf_parts[0].first >= 0) {
+            const Engine::PfPart& p0 = rt_.pf_parts[0];
+            const int64_t room = p0.cache->slots() - p0.first;
+            cap = engine_local::biggest_chunk(cap, [&](int64_t t) { return rt_.part_slots(p0, t) <= room; });
+            if (cap < 1) {
+                e = "a capture read: the prompt path's loan holds no chunk of the adapter layout";
+                return false;
+            }
+        }
+    }
     // Loan limits beside decoding slots: the loan stays within kLendCapDecoding slots (they keep their experts in
     // the cache) and takes only slots whose expert has a RAM copy (a lent slot is refilled from RAM, never read
     // from the file, while the slots decode).  A read that runs alone, on an idle engine or while the slots wait
@@ -377,6 +392,15 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
     }
     bool any = false;
     const int ring_now = (int) basalt::prefill::Prefill::ring_slots_for(want);
+    // a layout of the other kind (a capture read's, or a normal read's after one) is laid out again; the time it takes is
+    // the read's layout switch (Engine::relayout_ms_)
+    const bool adapter_now = basalt::prefill::Prefill::adapter_layout();
+    const auto relayout = [&](PfPart& p, void* at, uint64_t bytes) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = p.sp->relayout(want, at, bytes, e);
+        rt_.relayout_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return ok;
+    };
     // `--exp beside_loan=1`: a read beside the decoding slots lends cache slots even when the card has room for its
     // buffers of its own, so the two ways are measured on one binary
     static const bool keep_loan = basalt::core::exp_flag("beside_loan", 0) == 1;
@@ -428,8 +452,9 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
                     if (!refill_one(p, e)) return false;
                     rt_.res_upload();
                 }
-                if (!p.own_now || want != p.sp->chunk() || p.sp->ring_depth() != ring_now) {
-                    if (!p.sp->relayout(want, p.own, need, e)) {
+                if (!p.own_now || want != p.sp->chunk() || p.sp->ring_depth() != ring_now ||
+                    p.sp->layout_is_adapter() != adapter_now) {
+                    if (!relayout(p, p.own, need)) {
                         // the layout did not bind on the region: the read lends cache slots below
                         basalt::log::warn("basalt batch", "a read cannot lay its buffers "
                                              "out in memory of its own (%s): lending cache slots", e.c_str());
@@ -458,7 +483,7 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
         if (!p.lent.empty()) {
             // a re-plan (relend: the cache shrank or grew) leaves first_now at -1: the old layout may sit in unmapped slots
             if (want <= p.lent_chunk && p.sp->ring_depth() == ring_now && !ov_copied && p.first_now == first &&
-                (fixed_chunk <= 0 || want == p.sp->chunk()))
+                (fixed_chunk <= 0 || want == p.sp->chunk()) && p.sp->layout_is_adapter() == adapter_now)
                 continue;   // its loan covers this (a fixed chunk must be the layout's)
             // the slots the new loan takes again are not refilled first (their experts would be
             // overwritten by the new layout): they join the new loan's list after the refill, and
@@ -482,7 +507,8 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
             if (!rt_.move_routed_below(first, "prompt loan", e, &again)) return false;
             any = true;
         }
-        if (want != p.sp->chunk() || first != p.first_now || p.sp->ring_depth() != ring_now) {
+        if (want != p.sp->chunk() || first != p.first_now || p.sp->ring_depth() != ring_now ||
+            p.sp->layout_is_adapter() != adapter_now) {
             // the layout straddles [device_slot(first), +part_bytes): the cache's mapped extent must
             // cover the whole span - a shrunk tail's slots keep their addresses but hold no segments
             const uint64_t off = (uint64_t) p.cache->bytes_of(first);
@@ -493,7 +519,7 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
                     " bytes and " + std::to_string(p.cache->mapped_bytes()) + " are mapped";
                 return false;
             }
-            if (!p.sp->relayout(want, p.cache->device_slot(first), span, e)) return false;
+            if (!relayout(p, p.cache->device_slot(first), span)) return false;
             free_own(p);   // the layout has left its own memory
             p.first_now = first;
         }
@@ -518,6 +544,11 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
     basalt::prefill::Prefill& head = rt_.multi_gpu ? rt_.stages.back()->sp : rt_.sp;
     // the drafter's K/V of each chunk's rows, which the prompt path hands over after the chunk
     const auto on_chunk = [this, &head](const float* R_rows_in, int64_t T, int64_t p0, std::string& ce) -> bool {
+        if (rt_.capture_read_) {   // the slot is emptied after a capture read: its rows feed no drafter
+            if (progress_) progress_(p0 + T);
+            basalt::core::progress_beat();
+            return true;
+        }
         const float* R_rows = R_rows_in;
         std::vector<int32_t> nxt((size_t) T);
         for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = ids[(size_t) (p0 + t + 1)];

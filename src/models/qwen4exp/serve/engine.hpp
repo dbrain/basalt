@@ -372,6 +372,22 @@ private:
     void release_kept_own();
     bool keep_own_ = false;            ///< another admission's read follows at once: a read keeps its own buffers for it (round_begin gives them back)
     bool read_no_split_ = false;       ///< the read in hand needs the main card alone (pictures, a slot's own table rows)
+    // A capture read (PrefillRequest::adapter / hidden; capture.cpp) runs in the adapter layout.
+    bool capture_read_ = false;        ///< the read in hand is a capture read
+    double relayout_ms_ = 0;           ///< the read in hand's relayouts of the prompt path (PromptRead::lend): a layout switch's cost
+    bool after_capture_ = false;       ///< a capture read's layout is out: the next other read's switch back is logged
+    int64_t capture_reads_ = 0;
+    struct CaptureMark {               ///< where a capture read started, for its timing line
+        std::chrono::steady_clock::time_point t0;
+        int64_t chunks = 0, experts_streamed = 0;
+        uint64_t adapter_streamed = 0;
+    };
+    void capture_begin(const basalt::model::PrefillRequest& r, CaptureMark& at);
+    void capture_end();
+    /// A capture read's timing line (the log) and its /metrics facts (INFO), once its stream is idle.
+    void capture_report(int64_t tokens, const CaptureMark& at);
+    /// A capture read that failed: every stream drained and slot b zeroed, 2 (refused); 1 when the device is gone.
+    int capture_failed(int b, std::string& e);
     int64_t mrope_cells() const { return o.max_context + 64; }
     /// slot b's rotary offset into the image position table (SlotVision::off; 0: the identity rows)
     int32_t vis_rope_offset(int b) const { return mrope_host.empty() ? 0 : vis_slot[(size_t) b].off; }
