@@ -437,6 +437,7 @@ int Runtime::init_protocol() {
                     trace_state_.store(1);
                 } else trace_state_.store(2);
             }
+            if (l == "YIELD") { yield_req.store(true); continue; }
             if (l.rfind("PROMPTI", 0) == 0) {
                 take_prompt_ids(l);
                 continue;
