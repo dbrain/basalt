@@ -92,8 +92,25 @@ def relay_auto_flags(line: str) -> bool:
 
 # First words of the stdout lines the server reads (or knowingly ignores); any other line is the engine talking to
 # its log, such as a device-side trap message.
-PROTOCOL_LINES = (AUTO_FLAGS, "INFO ", "CONV ", "READY", "T ", "P ", "PP ", "PL ", "PT ", "RESUME ", "REUSED ", "DONE", "ERR",
+PROTOCOL_LINES = (AUTO_FLAGS, "INFO ", "CONV ", "READY", "T ", "P ", "L ", "PP ", "PL ", "PT ", "RESUME ", "REUSED ", "DONE", "ERR",
                   "PROMPT ", "PMATCH ", "BADM ", "BWAIT ", "BT ", "BP ", "BDONE ", "YIELDED ", "VRAM ", "TRACE ", "CACHE ", "ENC ", "VIDEO ") + CONSOLE_LINES
+
+
+LABELS_KEY, CKPT_KEY = "_labels", "_ckpt"   # sampling keys of a decision: its label ids, the tokens its state takes
+
+
+def label_line(line: str) -> dict:
+    """`L <id>:<logit> ... lse=<f> top=<id>`: the label logits, the row's log-sum-exp and its likeliest token."""
+    out = {"logits": {}, "lse": None, "top": None}
+    for w in line.split()[1:]:
+        if w.startswith("lse="):
+            out["lse"] = float(w[4:])
+        elif w.startswith("top="):
+            out["top"] = int(w[4:])
+        else:
+            k, _, v = w.partition(":")
+            out["logits"][int(k)] = float(v)
+    return out
 
 
 def log_unparsed(line: str, log) -> None:

@@ -81,6 +81,7 @@ from serve.engine.process_lines import (AUTO_FLAGS, PreemptClock, conversation_f
                                         info_facts, info_kv_rooms, log_unparsed, pump_lines, relay_auto_flags,
                                         stamped_writer)
 from serve.engine.process_lines import request_err  # noqa: F401
+from serve.engine.process_lines import CKPT_KEY, LABELS_KEY, label_line
 from serve.engine.process_control import EngineControl
 from serve.engine.process_control import WakeEvent, _WAKE, _attach_wake  # noqa: F401
 from serve.engine.process_slots import EngineSlots
@@ -843,6 +844,11 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineT
         rk = f" reply={int(reply)}" if _number(reply) and int(reply) > 0 else ""   # the ids past it are the reply so far
         sf_mode = sampling.get("script_filter")
         sfk = f" script_filter={sf_mode}" if sf_mode in ("off", "auto", "ban-cjk", "ban-latin") else ""
+        labels = sampling.get(LABELS_KEY)
+        if labels:
+            keys += " labels=" + ",".join(str(int(t)) for t in labels)
+            if sampling.get(CKPT_KEY):
+                keys += f" ckpt={int(sampling[CKPT_KEY])}"
         return keys + ProcessEngine.projection_key(sampling) + bias_key(sampling.get(BIAS_KEY)) \
             + gram + gp + rk + sfk + logprobs_key(sampling.get(LOGPROBS_KEY))
 
