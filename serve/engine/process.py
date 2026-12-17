@@ -81,7 +81,7 @@ from serve.engine.process_lines import (AUTO_FLAGS, PreemptClock, conversation_f
                                         info_facts, info_kv_rooms, log_unparsed, pump_lines, relay_auto_flags,
                                         stamped_writer)
 from serve.engine.process_lines import request_err  # noqa: F401
-from serve.engine.process_lines import CKPT_KEY, LABELS_KEY, label_line
+from serve.engine.process_lines import CKPT_KEY, LABELS_KEY, LABELS_OUT_KEY, label_line  # noqa: F401
 from serve.engine.process_control import EngineControl
 from serve.engine.process_control import WakeEvent, _WAKE, _attach_wake  # noqa: F401
 from serve.engine.process_slots import EngineSlots
@@ -430,6 +430,11 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineT
         self.slot_owner: dict[int, str] = {}
         # the request thread that last took each slot: the slot table shows a running request on its own slot
         self.slot_thread: list[int | None] = [None] * self.batch
+        # slots only a decision (POST /v1/systemone) may take, so one never waits behind running chats
+        try:
+            self.reserve = max(0, min(self.batch - 1, int(os.environ.get("BASALT_SYSTEMONE_RESERVE_SLOT", "0") or 0)))
+        except ValueError:
+            self.reserve = 0
         # admission state outlives engine processes: restart() re-runs this while requests wait on it
         if "ctl" not in self.__dict__:
             self.waiting = 0                            # requests waiting for ctl

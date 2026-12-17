@@ -10,7 +10,7 @@ import json
 import math
 import os
 
-from serve.engine.process import CKPT_KEY, LABELS_KEY
+from serve.engine.process import CKPT_KEY, LABELS_KEY, LABELS_OUT_KEY
 from serve.engine.turns import Turns
 from serve.models import inkling2
 
@@ -193,8 +193,9 @@ def run(svc, body, cancel, vocab: bool = False) -> dict:
     """The response body of a request (SystemOneError or an engine error otherwise); cancel.is_set() ends it early."""
     state, questions = parse_request(body)
     engine, tok = svc.engine, svc.tok
-    if not isinstance(getattr(engine, "turns", None), Turns):
-        raise SystemOneError(501, "decisions need the engine's turns (BASALT_TURNS=1)")
+    # one slot: the turns schedule it; several: it is admitted to a batch slot (a reserved one, if set)
+    if not isinstance(getattr(engine, "turns", None), Turns) and not int(getattr(engine, "batch", 0) or 0):
+        raise SystemOneError(501, "decisions need the engine's turns (BASALT_TURNS=1) or its batch slots")
     try:
         temperature = float(os.environ.get("BASALT_SYSTEMONE_TEMPERATURE", "5.0"))
     except ValueError:
@@ -214,10 +215,12 @@ def run(svc, body, cancel, vocab: bool = False) -> dict:
     for q, ids, labs in zip(questions, prompts, labels):
         if cancel.is_set():
             break
-        sampling = {"temperature": 0.0, LABELS_KEY: labs, CKPT_KEY: split if len(questions) > 1 else 0}
+        holder: dict = {}           # this decision's own results: `last` is shared once requests run side by side
+        sampling = {"temperature": 0.0, LABELS_KEY: labs, CKPT_KEY: split if len(questions) > 1 else 0,
+                    LABELS_OUT_KEY: holder}
         for _ in engine.generate(ids, 1, sampling, cancel):
             pass
-        last = engine.last if isinstance(engine.last, dict) else {}
+        last = holder if "labels" in holder else engine.last if isinstance(engine.last, dict) else {}
         got = last.get("labels")
         if not got:
             if cancel.is_set():
