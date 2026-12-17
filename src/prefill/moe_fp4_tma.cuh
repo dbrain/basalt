@@ -81,6 +81,8 @@ struct Args {
     int64_t ld;
     size_t tail_off;
     uint16_t* dm16;           // down: BF16 rows, else FP32 rows in dm
+    const uint16_t* delta16;  // GATE: an adapter's gate/up deltas, BF16 rows of 2 half (null: none)
+    int64_t ld_delta;
 };
 
 __device__ __forceinline__ void mbar_init(uint64_t* b, uint32_t n) {
@@ -295,10 +297,23 @@ __global__ __launch_bounds__(Shape<GATE>::threads, 1) void kernel(const __grid_c
                     const int64_t row = row0 + first + col;
                     const float g = a.gs[a.ids[row]];
                     uint16_t* out = a.h + row * a.ld + rb * S::features + warp_n * S::warp_feat + 2 * tig;
+                    const uint16_t* dd =
+                        a.delta16 != nullptr ? a.delta16 + row * a.ld_delta + rb * S::features + warp_n * S::warp_feat + 2 * tig
+                                             : nullptr;
 #pragma unroll
                     for (int n = 0; n < S::nt; ++n) {
-                        const float v0 = swiglu_tail(__fmul_rn(acc[m][0][n][2 * p], g), __fmul_rn(acc[m][1][n][2 * p], g), tail);
-                        const float v1 = swiglu_tail(__fmul_rn(acc[m][0][n][2 * p + 1], g), __fmul_rn(acc[m][1][n][2 * p + 1], g), tail);
+                        float v0, v1;
+                        if (dd != nullptr) {
+                            const __nv_bfloat162 dg = *reinterpret_cast<const __nv_bfloat162*>(dd + 8 * n);
+                            const __nv_bfloat162 du = *reinterpret_cast<const __nv_bfloat162*>(dd + a.half + 8 * n);
+                            v0 = swiglu_tail_d(__fmul_rn(acc[m][0][n][2 * p], g), __fmul_rn(acc[m][1][n][2 * p], g), tail,
+                                               __low2float(dg), __low2float(du));
+                            v1 = swiglu_tail_d(__fmul_rn(acc[m][0][n][2 * p + 1], g), __fmul_rn(acc[m][1][n][2 * p + 1], g), tail,
+                                               __high2float(dg), __high2float(du));
+                        } else {
+                            v0 = swiglu_tail(__fmul_rn(acc[m][0][n][2 * p], g), __fmul_rn(acc[m][1][n][2 * p], g), tail);
+                            v1 = swiglu_tail(__fmul_rn(acc[m][0][n][2 * p + 1], g), __fmul_rn(acc[m][1][n][2 * p + 1], g), tail);
+                        }
                         const __nv_bfloat162 bf2 = __floats2bfloat162_rn(v0, v1);
                         *reinterpret_cast<uint32_t*>(out + 8 * n) = *reinterpret_cast<const uint32_t*>(&bf2);
                     }

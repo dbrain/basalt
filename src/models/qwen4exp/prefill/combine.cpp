@@ -21,10 +21,24 @@ bool Prefill::Run::Chunk::Experts::finish() {
         }
         cudaMemcpyAsync(m.Dm + (size_t) (T * K - rows_cpu) * N, m.cpu_rows, (size_t) rows_cpu * N * sizeof(float),
                         cudaMemcpyHostToDevice, m.cs);
+        if (m.lora_on)   // their SwiGLU rows for the adapter's down delta (experts_down below)
+            cudaMemcpyAsync(m.H + (size_t) (T * K - rows_cpu) * FF, m.cpu_h, (size_t) rows_cpu * FF * sizeof(float),
+                            cudaMemcpyHostToDevice, m.cs);
         owner.stats_.experts_cpu += n_cpu;
         owner.stats_.cpu_share = m.cpu_share_now;
     }
     if (peer_now && !ppc->share->join(m.cs, err)) return false;   // multi-GPU: the peer's rows are in Dm
+    // an adapter read: the routed down deltas into Dm, before the combine reads it
+    if (m.lora_on) {
+        const bool ok = fp4_fused_l ? fp4::tma_fits((int) N, (int) FF) &&
+                                          lora::adapter().experts_down16(l, reinterpret_cast<const uint16_t*>(m.H),
+                                                                         reinterpret_cast<uint16_t*>(m.Dm), m.cs, err)
+                                    : lora::adapter().experts_down(l, m.H, m.Dm, m.cs, err);
+        if (!ok) {
+            if (err.empty()) err = "prefill: the adapter's fused walk needs the TMA kernels";
+            return false;
+        }
+    }
     if (!(l == 0 && ple_on)) copy_ahead(l + 1);   // layer 1's upload of its PLE rows goes first
     if (fp4_fused_l && fp4::tma_fits((int) N, (int) FF)) {
         m.comb = HcCombine{reinterpret_cast<const uint16_t*>(m.Dm), m.slot_dev, m.w, m.shared, m.sg, (int) K};   // the layer's hc write sums it

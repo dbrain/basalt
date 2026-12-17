@@ -285,6 +285,74 @@ int check_native_softcap(int type) {
                 bad ? "FAIL" : "PASS");
     return bad;
 }
+// An adapter's gate/up delta through native_gu_rows_add (a capture read's CPU rows): a zero addend gives native_gu_rows'
+// bits, and any addend the SwiGLU of the ggml dots (tail-scaled) plus the addend, bit for bit, at every row range.
+int check_native_add(int type) {
+    constexpr int n = 512, rows = 64, T = 8;
+    cpu::NativeFmt f;
+    std::string err;
+    if (!cpu::native_fmt(type, type, n, rows, f, err) || !cpu::native_gu_add_supported(f)) {
+        std::printf("native addend type %d: %s\n", type, err.empty() ? "not supported" : err.c_str());
+        return 1;
+    }
+    std::vector<uint8_t> blob(f.bytes);
+    std::mt19937 rng(11 + type);
+    std::normal_distribution<float> nd(0, 1.f);
+    std::vector<float> raw((size_t) n * rows);
+    const auto* wt = ggml_get_type_traits((ggml_type) type);
+    for (size_t off : {size_t(0), f.up_off}) {
+        for (float& v : raw) v = nd(rng) * .05f;
+        wt->from_float_ref(raw.data(), blob.data() + off, (int64_t) raw.size());
+    }
+    const float sc[4] = {1.25f, .75f, 1.f, 0.f};
+    if (f.tail) std::memcpy(blob.data() + f.bytes - f.tail, sc, sizeof(sc));
+    std::vector<std::vector<uint8_t>> packed(T, std::vector<uint8_t>(f.act_bytes));
+    std::vector<std::vector<float>> want(T, std::vector<float>(rows)), got(T, std::vector<float>(rows)),
+        add(T, std::vector<float>(2 * rows)), zero(T, std::vector<float>(2 * rows, 0.f));
+    const void* act[T];
+    float* out[T];
+    const float* adds[T];
+    const float* zeros[T];
+    std::vector<float> x(n);
+    for (int t = 0; t < T; ++t) {
+        for (float& v : x) v = nd(rng);
+        for (float& v : add[t]) v = nd(rng) * .1f;
+        cpu::native_quant_act(f, x.data(), packed[t].data());
+        act[t] = packed[t].data();
+        out[t] = got[t].data();
+        adds[t] = add[t].data();
+        zeros[t] = zero[t].data();
+    }
+    int bad = 0;
+    cpu::native_gu_rows(f, blob.data(), act, T, out, 0, rows);
+    const std::vector<std::vector<float>> plain = got;
+    cpu::native_gu_rows_add(f, blob.data(), act, T, zeros, out, 0, rows);
+    for (int t = 0; t < T; ++t)
+        if (std::memcmp(got[t].data(), plain[t].data(), rows * sizeof(float))) ++bad;
+    const auto dot = ggml_get_type_traits_cpu((ggml_type) type)->vec_dot;
+    for (int t = 0; t < T; ++t)
+        for (int r = 0; r < rows; ++r) {
+            float g = 0, u = 0;
+            dot(n, &g, 0, blob.data() + (size_t) r * f.gu_row, 0, act[t], 0, 1);
+            dot(n, &u, 0, blob.data() + f.up_off + (size_t) r * f.up_row, 0, act[t], 0, 1);
+            if (f.tail) {
+                g *= sc[0];
+                u *= sc[1];
+            }
+            want[t][r] = cpu::swiglu(cpu::SwiGlu{}, g + add[t][r], u + add[t][rows + r]);
+        }
+    int r0 = 0;
+    for (int width : {1, 7, 13, rows}) {
+        const int r1 = std::min(rows, r0 + width);
+        cpu::native_gu_rows_add(f, blob.data(), act, T, adds, out, r0, r1);
+        r0 = r1 == rows ? 0 : r1;
+    }
+    for (int t = 0; t < T; ++t)
+        if (std::memcmp(got[t].data(), want[t].data(), rows * sizeof(float))) ++bad;
+    std::printf("native %s gate/up with an addend: zero gives native_gu_rows' bits, any the ggml dots' SwiGLU: %s\n",
+                ggml_type_name((ggml_type) type), bad ? "FAIL" : "PASS");
+    return bad;
+}
 }  // namespace
 
 int main() {
@@ -311,5 +379,7 @@ int main() {
     }
     bad += check_native_softcap(GGML_TYPE_Q8_0);
     bad += check_native_softcap(GGML_TYPE_NVFP4);
+    bad += check_native_add(GGML_TYPE_Q8_0);
+    bad += check_native_add(GGML_TYPE_NVFP4);
     return bad ? 1 : 0;
 }

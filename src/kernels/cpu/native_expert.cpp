@@ -490,6 +490,53 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
     gu_rows_ggml(f, blob, act, nt, ff, r0, r1, sg, su);
 }
 
+bool native_gu_add_supported(const NativeFmt& f) {
+    return f.up_type == f.gu_type && !exl3_supported(f.gu_type) && !stq_pair_supported(f.gu_type) &&
+           !q2_native_kernels(f.gu_type) && f.gu_type != GGML_TYPE_MXFP8 && f.gu_act != kNativeActF32 &&
+           f.n_ff <= kNativeMaxFF && !f.gelu;
+}
+
+void native_gu_rows_add(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, const float* const* add,
+                        float* const* ff, int r0, int r1) {
+    // the gate and up rows as plain dots (the row kernels of the down products, which take any width), then the sum
+    thread_local float gbuf[MAXT][kNativeMaxFF], ubuf[MAXT][kNativeMaxFF];
+    float* gp[MAXT];
+    float* up[MAXT];
+    for (int t = 0; t < nt; ++t) {
+        gp[t] = gbuf[t];
+        up[t] = ubuf[t];
+    }
+    static const bool avx512 = cpu_avx512_ok();
+    static const bool avx2 = cpu_avx2_ok();
+    const int n = (int) f.n_embd;
+    float sg = 1.f, su = 1.f;
+    if (f.tail) {
+        std::memcpy(&sg, blob + f.bytes - f.tail, 4);
+        std::memcpy(&su, blob + f.bytes - f.tail + 4, 4);
+    }
+    if (avx512 && f.gu_type == GGML_TYPE_NVFP4 && nvfp4_512_fits((int) f.n_embd, (int) f.n_ff)) {
+        nvfp4_512_down_rows(blob, f.gu_row, n, sg, act, nt, gp, r0, r1);
+        nvfp4_512_down_rows(blob + f.up_off, f.up_row, n, su, act, nt, up, r0, r1);
+    } else if (!avx512 && avx2 && f.gu_type == GGML_TYPE_NVFP4 && nvfp4_256_fits((int) f.n_embd, (int) f.n_ff)) {
+        nvfp4_256_down_rows(blob, f.gu_row, n, sg, act, nt, gp, r0, r1);
+        nvfp4_256_down_rows(blob + f.up_off, f.up_row, n, su, act, nt, up, r0, r1);
+    } else {
+        const ggml_vec_dot_t dot = traits(f.gu_type)->vec_dot;
+        for (int r = r0; r < r1; ++r)
+            for (int t = 0; t < nt; ++t) {
+                float g = 0.f, u = 0.f;
+                dot(n, &g, 0, blob + (size_t) r * f.gu_row, 0, act[t], 0, 1);
+                dot(n, &u, 0, blob + f.up_off + (size_t) r * f.up_row, 0, act[t], 0, 1);
+                gbuf[t][r] = f.tail ? g * sg : g;
+                ubuf[t][r] = f.tail ? u * su : u;
+            }
+    }
+    const SwiGlu glu = glu_of(f);
+    const int64_t nf = f.n_ff;
+    for (int t = 0; t < nt; ++t)
+        for (int r = r0; r < r1; ++r) ff[t][r] = swiglu(glu, gbuf[t][r] + add[t][r], ubuf[t][r] + add[t][nf + r]);
+}
+
 void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const* hq, int nt, float* const* out,
                       int r0, int r1) {
     if (exl3_supported(f.d_type) || stq_pair_supported(f.d_type)) {

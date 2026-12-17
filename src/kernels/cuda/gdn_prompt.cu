@@ -763,6 +763,23 @@ void gdn_recurrence_bf16(float* state, float* history, const uint16_t* qkv, cons
                                            nullptr, y8, y8_scale, yn16, rowmax, yq, yq_scale);
 }
 
+void gdn_out_norm_bf16(const uint16_t* z, const float* gamma, float eps, const void* y, uint16_t* yn16, int64_t T,
+                       void* stream, GdnGate act, int v_heads) {
+    if (T <= 0) return;
+    const cudaStream_t s = (cudaStream_t) stream;
+    const auto* zb = reinterpret_cast<const __nv_bfloat16*>(z);
+    const auto* yb = static_cast<const __nv_bfloat16*>(y);
+    auto* out = reinterpret_cast<__nv_bfloat16*>(yn16);
+    constexpr unsigned NT = kNormWarps * 32;
+    if (v_heads == 32)
+        gdn_out_norm_token_kernel<__nv_bfloat16, NormOut::Bf16, 32><<<(unsigned) T, NT, 0, s>>>(
+            zb, gamma, eps, yb, nullptr, nullptr, out, nullptr, nullptr, nullptr, act);
+    else
+        gdn_out_norm_token_kernel<__nv_bfloat16, NormOut::Bf16, 48><<<(unsigned) T, NT, 0, s>>>(
+            zb, gamma, eps, yb, nullptr, nullptr, out, nullptr, nullptr, nullptr, act);
+    check("gdn_out_norm_bf16");
+}
+
 void gdn_prompt_warm() {
     cudaFuncAttributes a;
     (void) cudaFuncGetAttributes(&a, gdn_gates_kernel<32>);
