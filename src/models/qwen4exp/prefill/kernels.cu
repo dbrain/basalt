@@ -137,6 +137,21 @@ void gr_up_mix_f8(const float* lo, uint8_t* lq, float* ls, const uint8_t* wq, co
 void hc_read_f8(uint16_t* R, const uint16_t* bo, float* inj, const float* w_norm, const uint16_t* w_inj, float eps, float* rs, uint8_t* xq, float* xs, int64_t T, void* stream, const HcCombine* cb) {
     prefill_a3b::hc_read_f8(R, bo, inj, w_norm, w_inj, eps, rs, xq, xs, T, stream, cb);
 }
+// the hc8 forms (the matrices' 8-bit copies, one scale per 32 values)
+void hc_read_q8(uint16_t* R, const uint16_t* bo, float* inj, const float* w_norm, const uint16_t* w_inj, float eps, float* rs, int8_t* xq, float* xs, int64_t xs_ld, int64_t T, void* stream, const HcCombine* cb) {
+    switch (shape_index()) {
+        case kMoeShape: prefill_moe::hc_read_q8(R, bo, inj, w_norm, w_inj, eps, rs, xq, xs, xs_ld, T, stream, cb); break;
+        case kA3bShape: prefill_a3b::hc_read_q8(R, bo, inj, w_norm, w_inj, eps, rs, xq, xs, xs_ld, T, stream, cb); break;
+        default: prefill_flash::hc_read_q8(R, bo, inj, w_norm, w_inj, eps, rs, xq, xs, xs_ld, T, stream, cb);
+    }
+}
+void gr_up_mix_hc8(const float* lo, int8_t* lq, float* ls, const int8_t* wq, const uint16_t* ws_t, int64_t ws_ld, const uint16_t* R, const float* rs, const float* w_norm, float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream) {
+    switch (shape_index()) {
+        case kMoeShape: prefill_moe::gr_up_mix_hc8(lo, lq, ls, wq, ws_t, ws_ld, R, rs, w_norm, mixed, mixed16, mixed_h, T, stream); break;
+        case kA3bShape: prefill_a3b::gr_up_mix_hc8(lo, lq, ls, wq, ws_t, ws_ld, R, rs, w_norm, mixed, mixed16, mixed_h, T, stream); break;
+        default: prefill_flash::gr_up_mix_hc8(lo, lq, ls, wq, ws_t, ws_ld, R, rs, w_norm, mixed, mixed16, mixed_h, T, stream);
+    }
+}
 void r_widen(uint16_t* R, int64_t n, void* stream) {
     switch (shape_index()) {
         case kMoeShape: prefill_moe::r_widen(R, n, stream); break;

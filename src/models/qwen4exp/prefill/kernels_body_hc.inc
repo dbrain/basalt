@@ -235,14 +235,19 @@ __device__ __forceinline__ int um_col(int g) {
     const int s = g & 15, db = s >> 3, c = s & 7;
     return (g & 16) + 4 * (c >> 1) + 2 * db + (c & 1);
 }
-// F8: E4M3 codes on both sides (gr_silu_q_kernel<true>'s rows, the pack's hc_fp8 rows with their BF16 row scales ws)
-template <bool F8>
+// WM: the weight rows' form. UQ_I8: int8 codes with FP32 row scales ws (dense_i8). UQ_F8: E4M3 codes on both sides
+// (gr_silu_q_kernel<true>'s rows, the pack's hc_fp8 rows with their BF16 row scales ws). UQ_HC8: int8 codes with one
+// FP16 scale per 32 values of a row (the hc8 copies), ws their scales transposed, [LR / 32][ws_ld]: each 32-value
+// block's exact integer dot is scaled by its weight scale and summed in FP32 in k order, the token's scale last.
+constexpr int UQ_I8 = 0, UQ_F8 = 1, UQ_HC8 = 2;
+template <int WM>
 __global__ void __launch_bounds__(256, 2) gr_up_mix_q_kernel(const int8_t* __restrict__ lq, const float* __restrict__ ls,
                                                             const int8_t* __restrict__ wq, const void* __restrict__ ws_,
-                                                            const uint16_t* __restrict__ R, const float* __restrict__ rs,
-                                                            const float* __restrict__ w, float* __restrict__ mixed,
-                                                            uint16_t* __restrict__ mixed16,
+                                                            int64_t ws_ld, const uint16_t* __restrict__ R,
+                                                            const float* __restrict__ rs, const float* __restrict__ w,
+                                                            float* __restrict__ mixed, uint16_t* __restrict__ mixed16,
                                                             uint16_t* __restrict__ mixed_h, int64_t T) {
+    constexpr bool F8 = WM == UQ_F8;
     extern __shared__ __align__(16) uint16_t um_smem[];
     constexpr int RW = LR / 2;                        // a row in 16-bit units
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
@@ -274,7 +279,7 @@ __global__ void __launch_bounds__(256, 2) gr_up_mix_q_kernel(const int8_t* __res
         const int64_t t = t0 + (id >> 2);
         if (t < T) asm volatile("prefetch.global.L2 [%0];\n" ::"l"(R + t * D + (id & 3) * N + d0));
     }
-    using Acc = std::conditional_t<F8, float, int>;
+    using Acc = std::conditional_t<WM == UQ_I8, int, float>;
     Acc acc[2][HC][2][4];
 #pragma unroll
     for (int mt = 0; mt < 2; ++mt)
@@ -302,12 +307,36 @@ __global__ void __launch_bounds__(256, 2) gr_up_mix_q_kernel(const int8_t* __res
 #pragma unroll
             for (int c = 0; c < HC; ++c)
                 um_ldsm4(b[c], b_s + um_at(c * UM_BD + wn * 16 + (lane & 7) + ((lane >> 4) << 3), kk * 2 + ((lane >> 3) & 1)));
+            if constexpr (WM == UQ_HC8) {
+                // this lane's columns of a stream are d = 4 q + j (um_col): their four block scales are adjacent
+                const int64_t blk = (int64_t) kt * 2 + kk;
 #pragma unroll
-            for (int mt = 0; mt < 2; ++mt)
+                for (int c = 0; c < HC; ++c) {
+                    const uint2 su = *reinterpret_cast<const uint2*>((const uint16_t*) ws_ + blk * ws_ld + c * N + d0 +
+                                                                     wn * 16 + 4 * (lane & 3));
+                    const float sw[4] = {__half2float(__ushort_as_half((unsigned short) (su.x & 0xffffu))),
+                                         __half2float(__ushort_as_half((unsigned short) (su.x >> 16))),
+                                         __half2float(__ushort_as_half((unsigned short) (su.y & 0xffffu))),
+                                         __half2float(__ushort_as_half((unsigned short) (su.y >> 16)))};
 #pragma unroll
-                for (int c = 0; c < HC; ++c)
+                    for (int mt = 0; mt < 2; ++mt)
 #pragma unroll
-                    for (int db = 0; db < 2; ++db) uq_mma(acc[mt][c][db], a[mt], b[c][db * 2], b[c][db * 2 + 1]);
+                        for (int db = 0; db < 2; ++db) {
+                            int part[4] = {0, 0, 0, 0};
+                            uq_mma(part, a[mt], b[c][db * 2], b[c][db * 2 + 1]);
+#pragma unroll
+                            for (int e = 0; e < 4; ++e)
+                                acc[mt][c][db][e] = fmaf((float) part[e], sw[db * 2 + (e & 1)], acc[mt][c][db][e]);
+                        }
+                }
+            } else {
+#pragma unroll
+                for (int mt = 0; mt < 2; ++mt)
+#pragma unroll
+                    for (int c = 0; c < HC; ++c)
+#pragma unroll
+                        for (int db = 0; db < 2; ++db) uq_mma(acc[mt][c][db], a[mt], b[c][db * 2], b[c][db * 2 + 1]);
+            }
         }
     }
     const int g = lane >> 2, q = lane & 3;
@@ -328,14 +357,14 @@ __global__ void __launch_bounds__(256, 2) gr_up_mix_q_kernel(const int8_t* __res
             for (int c = 0; c < HC; ++c) {
                 const uint2 ru = *reinterpret_cast<const uint2*>(R + t * D + c * N + d);
                 const float4 wv = *reinterpret_cast<const float4*>(w + c * N + d);
-                float sw[4];
+                float sw[4] = {1.0f, 1.0f, 1.0f, 1.0f};   // UQ_HC8: in the sums already
                 if constexpr (F8) {
                     const uint2 b4 = *reinterpret_cast<const uint2*>((const uint16_t*) ws_ + c * N + d);
                     sw[0] = __uint_as_float(b4.x << 16);
                     sw[1] = __uint_as_float(b4.x & 0xffff0000u);
                     sw[2] = __uint_as_float(b4.y << 16);
                     sw[3] = __uint_as_float(b4.y & 0xffff0000u);
-                } else {
+                } else if constexpr (WM == UQ_I8) {
                     const float4 f4 = *reinterpret_cast<const float4*>((const float*) ws_ + c * N + d);
                     sw[0] = f4.x; sw[1] = f4.y; sw[2] = f4.z; sw[3] = f4.w;
                 }
@@ -404,16 +433,20 @@ __global__ void gr_silu_q_kernel(const float* __restrict__ lo, int8_t* __restric
 // product (codes xq [T][D], one scale xs[t] over the D values; null: none; F8: E4M3 codes, the scale amax / 448).  The
 // block reads inj (WRITE) before it writes it.  The structure is ninfer's combine_norm_encode (src/ops/gated_residual/mix/fp8/rtx5090/fused_prefill.cuh).
 constexpr int HR_V = N / 8, HR_P = (HR_V + 255) / 256;
-static_assert(N % 8 == 0 && HC * 8 == 32, "hc_read groups");
+static_assert(N % 32 == 0 && HC * 8 == 32, "hc_read groups");
 // COMB: bo is not stored but summed here, once per token into shared memory, from the routed experts' BF16 rows and
 // the shared expert's gated output, element for element as moe_combine16_kernel sums them (the same bits).
-template <bool WRITE, bool COMB, bool F8>
+// XM: the normed rows' 8-bit image. HR_I8: int8 codes, one scale a token (prefill/i8_gemm.hpp's plane). HR_F8: E4M3
+// codes, one scale a token. HR_Q8: int8 codes with one FP32 scale per 32 values, prefill/q8_gemm.hpp's activations (the
+// scales at xs, [D / 32][xs_ld]), the rounding of q8::quantize over these FP32 values.
+constexpr int HR_I8 = 0, HR_F8 = 1, HR_Q8 = 2;
+template <bool WRITE, bool COMB, int XM>
 __global__ void __launch_bounds__(256 * HC) hc_read_kernel(uint16_t* __restrict__ R, const uint16_t* __restrict__ bo,
                                                            float* inj, const float* __restrict__ w,
                                                            const uint16_t* __restrict__ wi, float eps,
                                                            float* __restrict__ rs_out, uint16_t* __restrict__ xn16,
                                                            int8_t* __restrict__ xq, float* __restrict__ xs,
-                                                           HcCombine cb) {
+                                                           HcCombine cb, int64_t xs_ld) {
     __shared__ float sh_ss[32], sh_m[32], sh_d[HC][32];
     __shared__ __align__(16) float sh_bo[COMB ? N : 1];
     const int64_t t = blockIdx.x;
@@ -536,8 +569,30 @@ __global__ void __launch_bounds__(256 * HC) hc_read_kernel(uint16_t* __restrict_
         if (lane == 0) inj[t * HC + wg] = d;
     }
     if (xq == nullptr) return;
+    if constexpr (XM == HR_Q8) {
+        // a 32-value block is the 8 values of four adjacent threads (N a multiple of 32: no block spans two streams)
+        const unsigned quad = 0xfu << (lane & ~3);
+#pragma unroll
+        for (int p = 0; p < HR_P; ++p) {
+            const int i = gt + p * 256;
+            if (i >= HR_V) continue;   // a whole quad at once (HR_V a multiple of 4)
+            float bm = 0.0f;
+#pragma unroll
+            for (int e = 0; e < 8; ++e) bm = fmaxf(bm, fabsf(v[p][e]));
+            bm = fmaxf(bm, __shfl_xor_sync(quad, bm, 1));
+            bm = fmaxf(bm, __shfl_xor_sync(quad, bm, 2));
+            const float d = bm * (1.0f / 127.0f), id = bm > 0.0f ? (127.0f / bm) : 0.0f;
+            uint32_t o[2] = {0u, 0u};
+#pragma unroll
+            for (int e = 0; e < 8; ++e) o[e >> 2] |= (uint32_t) (uint8_t) (int8_t) __float2int_rn(v[p][e] * id) << ((e & 3) * 8);
+            const int64_t k = (int64_t) c * N + i * 8;
+            *reinterpret_cast<uint2*>(xq + t * D + k) = make_uint2(o[0], o[1]);
+            if ((i & 3) == 0) xs[(k >> 5) * xs_ld + t] = d;
+        }
+        return;
+    }
     amax = basalt::prefill::i8::warp_amax(sh_m[lane]);
-    if constexpr (F8) {
+    if constexpr (XM == HR_F8) {
         const float scale = amax > 0.0f ? amax / 448.0f : 0.0f, inv = scale > 0.0f ? 1.0f / scale : 0.0f;
 #pragma unroll
         for (int p = 0; p < HR_P; ++p) {

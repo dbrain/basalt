@@ -18,6 +18,10 @@
 #include "basalt/prefill/i8_gemm.hpp"
 #include "basalt/prefill/q8_gemm.hpp"
 
+namespace basalt::kernels {
+struct Hc8View;
+}
+
 namespace basalt::prefill {
 
 class Gemm {
@@ -114,6 +118,20 @@ public:
     /// X's int8 image (T rows of K values, hc_read).
     void i8_multi(const uint16_t* X, int x_type, int64_t T, int64_t K, const I8Out* outs, int n,
                   prefill::i8::Epilogue epi = prefill::i8::Epilogue::Store);
+
+    /// An hc8 copy (basalt/models/qwen4exp/kernels/hc_fused.hpp: int8 codes, one FP16 scale per 32 values of a row) as
+    /// prefill/q8_gemm.hpp reads it: its scales transposed into the scratch as [cols / 32][q8::scale_plane_ld(rows)]
+    /// (the tail rows zero), in one of two slots (0, 1) that hold a copy each. nullptr: the scratch cannot.
+    const uint16_t* hc8_scales_t(const basalt::kernels::Hc8View& v, int slot);
+    /// Y [T][rows] (FP32) = the bound plane's q8 activations of T rows (hc_read_q8) . W^T for an hc8 copy W [rows][cols]
+    /// on the int8 tensor cores (q8::gemm_segmented); its scales take slot 0. Exits unless hc8_q8_fits.
+    void hc8_q8(const basalt::kernels::Hc8View& v, float* Y, int64_t T);
+    /// The bound plane holds q8 activations (prefill/q8_gemm.hpp) of T rows of K values.
+    bool q8_act_fits(int64_t T, int64_t K) const { return q8::act_bytes(T, K) <= i8_act_bytes_; }
+    /// A slot of the scratch holds v's transposed scales (hc8_scales_t does not return nullptr).
+    bool hc8_scales_fit(const basalt::kernels::Hc8View& v) const;
+    /// hc8_q8 runs v's product over T rows (the caller checks before it writes the activations).
+    bool hc8_q8_fits(const basalt::kernels::Hc8View& v, int64_t T) const;
 
     /// Caller-owned buffers only: the scratch and workspace moved (the prompt path laid its buffers out again).
     void rebind(uint16_t* scratch, int64_t scratch_elems, void* workspace, size_t ws_bytes);

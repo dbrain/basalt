@@ -114,6 +114,11 @@ if(BUILD_TESTING)
   target_link_libraries(prefill_hc_up_mix_q_test PRIVATE model_qwen4exp_prefill model_qwen4exp_kernels ${_gpu_runtime_target})
   basalt_gpu_test(NAME prefill_hc_up_mix_q_test COMMAND prefill_hc_up_mix_q_test --no-bench)
   set_tests_properties(prefill_hc_up_mix_q_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  # the hc half on hc8 copies (q8 read, int8 down product, fused int8 up + mix) against the BF16 path and a double reference
+  add_executable(prefill_hc8_mix_test tests/models/qwen4exp/prefill/prefill_hc8_mix_test.cpp)
+  target_link_libraries(prefill_hc8_mix_test PRIVATE model_qwen4exp_prefill model_qwen4exp_kernels ${_gpu_runtime_target})
+  basalt_gpu_test(NAME prefill_hc8_mix_test COMMAND prefill_hc8_mix_test --no-bench)
+  set_tests_properties(prefill_hc8_mix_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   # the TMA dense W4A4 product against a double reference, rows bitwise at any chunk length; --bench for TFLOP/s
   add_executable(fp4_dense_tma_test tests/kernels/fp4_dense_tma_test.cpp)
   target_link_libraries(fp4_dense_tma_test PRIVATE prefill_fp4 kernels ${_gpu_runtime_target})
