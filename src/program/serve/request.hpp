@@ -63,6 +63,8 @@ protected:
     int req_score_top{};
     int req_clip{};
     int req_logprobs{};   // logprobs=K: a P line ahead of every sent pick, with the K likeliest tokens (-1: off)
+    std::vector<int32_t> req_labels{};   // labels=a,b,..: the first pick's raw head logits at these ids, on an L line ahead of it
+    int64_t req_ckpt{};   // ckpt=P: a checkpoint of the prompt at P tokens, where other prompts will part from it
     std::vector<float> req_bias{};
     std::string emb_path{};
     std::vector<int64_t> ids{};
