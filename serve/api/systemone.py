@@ -9,11 +9,13 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
+import tempfile
 import time
 
-from serve.engine.process import CKPT_KEY, LABELS_KEY, LABELS_OUT_KEY
+from serve.engine.process import ADAPTER_KEY, CKPT_KEY, CLEF_KEY, LABELS_KEY, LABELS_OUT_KEY
 from serve.engine.turns import Turns
-from serve.models import inkling2
+from serve.models import clef, inkling2
 
 SYSTEM_PROMPT = ("You are a decision model. Read the state and answer the question with the label of one option only.")
 CHOICE_LABELS = [chr(ord("A") + i) for i in range(26)]
@@ -190,8 +192,74 @@ def common_prefix(a: list[int], b: list[int]) -> int:
     return i
 
 
+def clef_engine(engine) -> bool:
+    """Whether /v1/systemone runs as Clef-2: the engine was started with the decision adapter and Clef's head
+    (`adapter` + `clef-head` in its config entry; INFO clef_head=1)."""
+    info = getattr(engine, "info", None) or {}
+    return bool(info.get("clef_head"))
+
+
+CLEF_FRAME = {clef.PREFIX, clef.SUFFIX}
+
+
+def clef_spec(enc: dict) -> dict:
+    """The engine's question spec (prefill/clef_head.hpp) from encode()'s spans."""
+    return {"questions": [{"type": q["type"], "span": list(q["span"]), "options": [list(o) for o in q["options"]]}
+                          for q in enc["questions"]]}
+
+
+def softmax(logits: list[float]) -> list[float]:
+    m = max(logits)
+    e = [math.exp(x - m) for x in logits]
+    s = sum(e)
+    return [x / s for x in e]
+
+
+def run_clef(svc, body, cancel) -> dict:
+    """Clef-2: one read of one prompt holding every question, with the decision adapter; the engine's head scores every
+    question's options from the read's final hidden rows on the card and sends their logits (J lines)."""
+    parse_request(body)                                   # same validation as the label path
+    engine, tok = svc.engine, svc.tok
+    # caller text is never read as control tokens; only the fixed frame is (the release parses specials everywhere,
+    # which differs only when a caller's text contains a control token's spelling)
+    try:
+        enc = clef.encode(lambda text: tok.encode(text, parse_special=text in CLEF_FRAME), body,
+                          max_length=min(16384, engine.max_context - LEAVE))
+    except ValueError as e:
+        raise SystemOneError(400, str(e))
+    ids = enc["input_ids"]
+    holder: dict = {}
+    tmp = tempfile.mkdtemp(prefix="basalt-clef-")         # 0700: the spec is this request's
+    path = os.path.join(tmp, "spec.json")
+    t0 = time.monotonic()
+    try:
+        with open(path, "w") as f:
+            json.dump(clef_spec(enc), f, separators=(",", ":"))
+        for _ in engine.generate(ids, 1, {"temperature": 0.0, ADAPTER_KEY: True, CLEF_KEY: path, LABELS_OUT_KEY: holder},
+                                 cancel):
+            pass
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if cancel.is_set():
+        return {"model": svc.model, "answers": {}, "usage": {"input_tokens": len(ids), "output_tokens": 0}}
+    got = holder.get("clef_logits")
+    want = [len(q["options"]) for q in enc["questions"]]
+    if not got or len(got) != len(want) or any(g is None or len(g) != w for g, w in zip(got, want)):
+        raise SystemOneError(500, f"the engine sent no clef logits for {len(want)} questions (slot {holder.get('slot')})")
+    questions = body["questions"]
+    answers = {}
+    for q, lg in zip(enc["questions"], got):
+        answers[q["id"]] = clef.answer(questions[q["id"]], dict(zip(q["option_ids"], softmax(lg))))
+    print(f"[server] systemone clef {len(enc['questions'])}q {len(ids)} tok: {(time.monotonic() - t0) * 1000:.0f} ms "
+          f"(engine read+head) s{holder.get('slot', '-')}", flush=True)
+    return {"model": svc.model, "answers": answers, "usage": {"input_tokens": len(ids), "output_tokens": 0, "cached_tokens": 0}}
+
+
 def run(svc, body, cancel, vocab: bool = False) -> dict:
-    """The response body of a request (SystemOneError or an engine error otherwise); cancel.is_set() ends it early."""
+    """The response body of a request (SystemOneError or an engine error otherwise); cancel.is_set() ends it early.
+    An engine with Clef-2's adapter and head answers with one Clef read (run_clef), any other with the label path."""
+    if clef_engine(svc.engine):
+        return run_clef(svc, body, cancel)
     state, questions = parse_request(body)
     engine, tok = svc.engine, svc.tok
     # one slot: the turns schedule it; several: it is admitted to a batch slot (a reserved one, if set)

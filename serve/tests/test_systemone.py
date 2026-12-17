@@ -1,10 +1,14 @@
 """The System One contract: parsing, the label math and the prompt (no engine)."""
 import json
 import math
+import os
+import threading
 import unittest
 
 from serve.api import systemone as s
+from serve.engine import process
 from serve.engine.process import label_line
+from serve.models import clef
 
 
 class Tok:
@@ -78,6 +82,101 @@ class SystemOneTest(unittest.TestCase):
         head = s.prompt_ids(tok, s.build("state", q1)[:2])
         self.assertEqual(min(s.common_prefix(head, x) for x in (a, b)), len(head))
         self.assertTrue(math.isfinite(len(head)))
+
+
+class ClefEngine:
+    """An engine started with the adapter and Clef's head: it reads the clef= spec the server wrote and sends one logit
+    list per question, as the J lines leave them in the decision's holder."""
+    info = {"clef_head": 1}
+    max_context = 32768
+
+    def __init__(self, logits=None):
+        self.logits, self.calls = logits, []
+
+    def generate(self, ids, max_new, sampling, cancel):
+        path = sampling[process.CLEF_KEY]
+        with open(path) as f:
+            spec = json.load(f)
+        self.calls.append({"ids": list(ids), "spec": spec, "path": path, "adapter": sampling.get(process.ADAPTER_KEY),
+                           "keys": process.ProcessEngine.sampling_keys(sampling)})
+        got = self.logits if self.logits is not None else [[float(i) for i in range(len(q["options"]))]
+                                                           for q in spec["questions"]]
+        sampling[process.LABELS_OUT_KEY].update(clef_logits=got, slot=0)
+        yield from ()
+
+
+class Svc:
+    model = "m"
+
+    def __init__(self, engine):
+        self.engine, self.tok = engine, Tok()
+
+
+BODY = {"state": {"amount": 12000, "due": "2026-01-01"},
+        "questions": {"status": {"type": "choice", "instructions": "Invoice status?",
+                                 "criteria": {"paid": "settled", "overdue": "past due", "open": None}},
+                      "large": {"type": "noul", "instructions": "Over 10k?"}}}
+
+
+class ClefTest(unittest.TestCase):
+    def run_clef(self, engine):
+        return s.run(Svc(engine), json.loads(json.dumps(BODY)), threading.Event())
+
+    def test_one_read_with_the_spec_of_every_question(self):
+        eng = ClefEngine()
+        out = self.run_clef(eng)
+        self.assertEqual(len(eng.calls), 1)
+        call = eng.calls[0]
+        enc = clef.encode(lambda text: Tok().encode(text), BODY, max_length=16384)
+        self.assertEqual(call["ids"], enc["input_ids"])
+        self.assertEqual(call["spec"], {"questions": [
+            {"type": clef.QUESTION_TYPES["choice"], "span": list(enc["questions"][0]["span"]),
+             "options": [list(o) for o in enc["questions"][0]["options"]]},
+            {"type": clef.QUESTION_TYPES["noul"], "span": list(enc["questions"][1]["span"]),
+             "options": [list(o) for o in enc["questions"][1]["options"]]}]})
+        self.assertTrue(call["adapter"])
+        self.assertIn(" adapter=1 clef=" + call["path"], call["keys"])
+        self.assertTrue(os.path.isabs(call["path"]))
+        self.assertFalse(os.path.exists(os.path.dirname(call["path"])))     # the private spec dir is gone
+        # options sorted by id: logits 0, 1, 2 for open, overdue, paid -> paid
+        status = out["answers"]["status"]
+        self.assertEqual(status["choice"], "paid")
+        e = [math.exp(x) for x in (0.0, 1.0, 2.0)]
+        self.assertAlmostEqual(status["probabilities"]["paid"], round(e[2] / sum(e), 4))
+        # noul: true, false -> logits 0, 1
+        self.assertAlmostEqual(out["answers"]["large"]["noul"], round(1 / (1 + math.e), 4))
+        self.assertEqual(out["usage"]["input_tokens"], len(enc["input_ids"]))
+
+    def test_missing_or_short_logits_are_a_server_error(self):
+        for logits in ([], [[0.0, 1.0, 2.0]], [[0.0, 1.0, 2.0], [1.0]], [None, [0.0, 1.0]]):
+            with self.subTest(logits=logits), self.assertRaises(s.SystemOneError) as e:
+                self.run_clef(ClefEngine(logits))
+            self.assertEqual(e.exception.status, 500)
+
+    def test_bad_requests_never_reach_the_engine(self):
+        eng = ClefEngine()
+        with self.assertRaises(s.SystemOneError) as e:
+            s.run(Svc(eng), {"state": "x", "questions": {}}, threading.Event())
+        self.assertEqual(e.exception.status, 400)
+        self.assertEqual(eng.calls, [])
+
+    def test_an_engine_without_the_head_keeps_the_label_path(self):
+        self.assertFalse(s.clef_engine(type("E", (), {"info": {}})()))
+        self.assertFalse(s.clef_engine(type("E", (), {"info": None})()))
+        self.assertTrue(s.clef_engine(ClefEngine()))
+
+    def test_the_frame_is_the_prompts(self):
+        enc = clef.encode(lambda text: Tok().encode(text), BODY, max_length=16384)
+        text = "".join(chr(t) for t in enc["input_ids"])
+        self.assertTrue(text.startswith(clef.PREFIX) and text.endswith(clef.SUFFIX))
+
+    def test_j_lines(self):
+        self.assertEqual(process.clef_line("J 1 0.5 -2 3e-1\n"), (1, [0.5, -2.0, 0.3]))
+        for bad in ("J", "J 0", "J x 1", "J 0 a", "J -1 2"):
+            self.assertIsNone(process.clef_line(bad), bad)
+        self.assertTrue(process.capture_of({process.CLEF_KEY: "/x"}))
+        with self.assertRaises(ValueError):
+            process.ProcessEngine.sampling_keys({process.CLEF_KEY: "/a b"})
 
 
 if __name__ == "__main__":

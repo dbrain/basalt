@@ -346,7 +346,7 @@ class EngineBatch:
                         self._ctl_mode, self._ctl_result, self._yielded = "batch", None, None
                         self._ctl_erred = False
                         self._ctl_labels = None
-                        self._ctl_hid = None
+                        self._ctl_hid = self._ctl_clef = None
                         asked = False
 
                         def ask_yield():    # a shorter request waits: the read gives way at its next chunk boundary
@@ -404,7 +404,7 @@ class EngineBatch:
                             sync_resume(admit0)
                         self._note_first_reused(first, last0)
                         if isinstance(holder, dict):    # still holding the control lines: this DONE and L line are its own
-                            holder.update(labels=self._ctl_labels, hid=self._ctl_hid, slot=slot,
+                            holder.update(labels=self._ctl_labels, hid=self._ctl_hid, clef_logits=self._ctl_clef, slot=slot,
                                           reused=(self.last or {}).get("reused") if isinstance(self.last, dict) else None)
                         phase = "slot" if cont else "none"
                         while pending:
