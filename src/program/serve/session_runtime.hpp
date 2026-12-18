@@ -340,7 +340,12 @@ private:
         last_check_ = resume;
         if (runtime_.o.prompt_cache <= 0 || runtime_.o.prompt_cache_stride <= 0 || ppl != nullptr || capture()) return;
         if (req_ckpt > resume && req_ckpt < n - 1) { branch_at_ = req_ckpt; return; }
-        const int64_t shared = runtime_.conversations->shared_start(ids32);
+        int64_t shared = 0;   // the most tokens any parked conversation shares, whether or not its state can resume there
+        for (const auto& image : runtime_.conversations->images()) {
+            const auto& held = image.live.ids;
+            const auto lim = (std::ptrdiff_t) std::min(held.size(), ids32.size());
+            shared = std::max<int64_t>(shared, std::mismatch(held.begin(), held.begin() + lim, ids32.begin()).first - held.begin());
+        }
         if (shared - resume >= kBranchMin && n - 1 - shared >= kBranchMin / 2) branch_at_ = shared;
     }
     Flow read_to(int64_t to) override;

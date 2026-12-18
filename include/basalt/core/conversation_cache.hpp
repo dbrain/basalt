@@ -496,6 +496,7 @@ public:
         return held < budget_ ? budget_ - held : 0;
     }
     size_t size() const { return entries_.size(); }
+    const auto& images() const { return entries_; }
     /// the idle slots' conversations among them (put_slot) and their bytes
     size_t slot_size() const { return slot_count_; }
     size_t slot_bytes() const { return slot_bytes_; }
@@ -676,18 +677,6 @@ public:
             if ((int64_t) c.ids.size() > m.tokens) return true;
         return false;
     }
-
-    /// The most tokens of `prompt` any parked conversation starts with, whether or not its state can resume there.
-    int64_t shared_start(const std::vector<int32_t>& prompt) const {
-        size_t most = 0;
-        for (const auto& e : entries_) {
-            const size_t lim = std::min(e.live.ids.size(), prompt.size());
-            most = std::max(most, (size_t) (std::mismatch(e.live.ids.begin(), e.live.ids.begin() + (std::ptrdiff_t) lim,
-                                                         prompt.begin()).first - e.live.ids.begin()));
-        }
-        return (int64_t) most;
-    }
-
     SavedConversation take(size_t index) {
         SavedConversation out = std::move(entries_.at(index));
         entries_.erase(entries_.begin() + (std::ptrdiff_t) index);

@@ -181,6 +181,11 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | `prefill` | entry or engine | `auto`, `auto:N` (N = 8192, 16384, 32768 or 65536; another N rounds down to one of them, at least 8192), or tokens | `auto` | Flash-Next only. Prompt chunk size. |
 | `prefill-cpu-share` | entry or engine | 0 to 1 | 0.6 | Qwen3.8-Flash-Next and Qwen4-35B-A3B. Share of streamed prompt experts the CPU computes. Fixed, so output is the same run to run. |
 | `short-read` | entry or engine | tokens | 64 (`0` = off) | Flash-Next only. A fresh part of at most N tokens is read through decode windows. |
+| `adapter` | entry or engine | file | none | Flash-Next only. A LoRA adapter (`basalt-lora-v1`, such as Clef-2's decision adapter) for the reads that ask for it. Its factors stay in pinned RAM and are copied to the card a layer at a time, beside the share `adapter-vram-mib` keeps there. |
+| `adapter-chunk` | entry or engine | tokens, at least 256 | 8192 | Flash-Next only. The longest prompt chunk a read with the adapter runs. |
+| `adapter-vram-mib` | entry or engine | MiB | 0 (every factor is copied per read) | Flash-Next only. The adapter's factors kept on the card, taken from the expert cache: every dense projection's first, then the routed experts' by heat (`adapter-heat`). |
+| `adapter-heat` | entry or engine | file | the expert profile's ranking | Flash-Next only. The routed rows adapter reads counted per layer and expert, which rank the routed experts' factors for `adapter-vram-mib`. Read at start, written at exit. |
+| `clef-head` | entry or engine | directory | none | Flash-Next only, with `adapter`. Clef-2's joint schema head: a directory with `joint_head.safetensors`, `joint_head_config.json` and `lm_head.bf16`. Its weights and a workspace for a 4,096-token decision take VRAM before the expert cache is sized. `/v1/systemone` then answers with one Clef read. |
 | `no-prompt-skip` | entry or engine | switch | off | DeepSeek only. Run every row through every layer. Slower; the same math. [precision](../precision/deepseek41.md#prompt-skip) |
 
 ## Drafting
