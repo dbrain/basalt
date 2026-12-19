@@ -129,7 +129,7 @@ public:
     std::string info_words() const override;
     ExpertCounts expert_counts() const override;
     std::vector<CardExperts> experts_by_card() const override;
-    int max_window() const override { return m_.drafts() > 0 ? m_.drafts() + 1 : 1; }
+    int max_window() const override { return m_.drafts() > 0 ? std::max(m_.drafts() + 1, std::min(m_.flags().spec, kRows)) : 1; }
     int max_verify_window() const override { return kRows; }
     bool copy_drafts() const override { return true; }
     std::pair<int, int> routed_experts() const override { return {g_.n_used, g_.n_expert}; }
