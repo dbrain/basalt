@@ -79,8 +79,9 @@ def _arguments(a):
 
 
 class Mistral5Template:
-    """Renders messages as the v15 instruct tokenizer encodes them. `reasoning_effort` is low, high or max; thinking
-    off renders as low, the least the release knows (it has no switch)."""
+    """Renders messages as the v15 instruct tokenizer encodes them. `reasoning_effort` is low, high or max. The release
+    has no switch for thinking: off renders as low, with the reply's reasoning block opened and closed empty, so the
+    reply starts at its answer."""
 
     source = "mistral5 encoder (serve/models/mistral5.py)"
 
@@ -173,6 +174,9 @@ class Mistral5Template:
                 ctl(RESULTS_END)
             else:
                 raise frontend.TemplateRequestError(f"unknown role {role!r}")
+        if add_generation_prompt and enable_thinking is False:
+            ctl(THINK)
+            ctl(THINK_END)
         texts, plain, cuts, at = [], [], [], 0
         for text, special in segs:
             if not special:
@@ -332,7 +336,6 @@ class Mistral5(Dialect):
     image_start = ""                  # every [IMG] the template writes is a picture: the server expands it to its rows
     in_engine_vision = True
     vision_layers_key = "mistral5.vision.block_count"
-    none_effort = True                # thinking off renders as the lowest level, and the model still opens its block
     caps = {"supports_tool_calls": True, "supports_parallel_tool_calls": True, "supports_reasoning_effort": True,
             "supports_system_role": True, "supports_preserve_reasoning": True}
 

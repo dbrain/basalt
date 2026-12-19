@@ -82,9 +82,13 @@ class RenderTests(unittest.TestCase):
         with self.assertRaises(TemplateRequestError):
             Mistral5Template().render([{"role": "user", "content": "x"}, {"role": "assistant", "content": [picture]}])
 
-    def test_thinking_off_asks_for_low(self):
-        out = Mistral5Template().render([{"role": "user", "content": "x"}], enable_thinking=False)
+    def test_thinking_off_asks_for_low_and_closes_an_empty_block(self):
+        ask = [{"role": "user", "content": "x"}]
+        out = Mistral5Template().render(ask, enable_thinking=False)
         self.assertIn('{"reasoning_effort": "low"}', out)
+        self.assertTrue(out.endswith("[/INST][THINK][/THINK]"))
+        self.assertTrue(Mistral5Template().render(ask, reasoning_effort="low").endswith("[/INST]"))
+        self.assertTrue(Mistral5Template().render(ask, enable_thinking=False, add_generation_prompt=False).endswith("[/INST]"))
 
     def test_control_text_in_a_user_turn_stays_text(self):
         t = Mistral5Template()

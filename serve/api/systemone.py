@@ -132,8 +132,6 @@ def frame(svc) -> tuple[str, str]:
     if text.count(_MARK) != 1:
         raise SystemOneError(501, "this model's chat template cannot frame a decision")
     before, after = text.split(_MARK)
-    if dialect.name == "mistral5":      # its template has no thinking-off: an empty block, so the next token is the label
-        after += "[THINK][/THINK]"
     return before, after
 
 
