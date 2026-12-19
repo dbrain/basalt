@@ -97,7 +97,9 @@ The dry run covers:
 - Qwen3.5/3.6/3.8 (`qwen35`, `qwen35moe`): one card, and split over any number of cards at the start's cut, each card's layers,
   weights and cells.
 - Gemma 4: one card.
-- Mistral 5 Nano: one card, and peer with up to five cards (experts, a block of layers each); split is refused.
+- Mistral 5 Nano: one card, and peer with up to five cards (experts, a block of layers each); split is refused. A decode or batch
+  window's pairs for the second cards go from card to card, with no host step, when every second card can reach the main card in
+  both directions; otherwise they go through the host. Prompt chunks and the drafter always use the host.
 - Inkling 2: one card (the experts that leave for RAM, as the start picks them); peer, those experts dealt to the second card;
   split at the start's cut, each card with every expert of its layers.
 - DeepSeek V4.1 Flash, Hy4-flash and ERNIE 5.5 Flash: one card, and peer with any number of peers. The expert tier's placement as
@@ -154,7 +156,7 @@ sizes. Pool mode has no `gpu-share` setting.
 Clients use the same model alias for every request. The server sends each request to the least full replica (its
 outstanding requests over its slots; with equal slots, the one with the fewest) when it has no affinity. A session ID keeps the conversation on the last replica that served it.
 Without a session ID, the default is to prefer the replica with the longest recently seen prompt prefix. Both preferences use a
-less busy replica when the preferred replica is full and the other has room.
+less busy replica when the preferred replica is full and the other has room. Replicas tied on both load and slot count take turns receiving new session IDs.
 
 With `--pool-spread` (config `"pool-spread": true` in `server`), requests without a session ID go to the replica
 with the fewest outstanding requests. If loads are equal, the longest shared prefix still wins. Session routing

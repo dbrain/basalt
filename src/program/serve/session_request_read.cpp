@@ -222,6 +222,22 @@ Flow SessionRequest::read_to(int64_t to) {
         bool image = !coalesce_mixed && next_block_ < blocks_.size() && blocks_[next_block_].at == at;
         after_image = image;
         basalt::model::Result r;
+        // Every span reports from its own start, even when the model reuses a prompt workspace.
+        basalt::model::PrefillRequest pr;
+        const int64_t base = at;
+        pr.progress = [this, base](int k) {
+            runtime_.pp_reached = std::max(runtime_.pp_reached, base + k);
+            progress_line("PP", base + k);
+            basalt::core::progress_beat();
+        };
+        pr.live = [this, base](int k) {
+            basalt::core::progress_beat();
+            const double ms = std::chrono::duration<double, std::milli>(Clock::now() - r0).count();
+            if (ms - live_ms_ < 500.0 && ms >= live_ms_) return;
+            live_ms_ = ms;
+            progress_line("PL", base + k);
+        };
+        pr.stop = [this] { return runtime_.halted(); };
         if (coalesce_mixed) {
             std::vector<basalt::model::PrefillImageSpan> spans;
             int64_t last_img_end = at;
@@ -247,7 +263,6 @@ Flow SessionRequest::read_to(int64_t to) {
             }
             image = true;
             after_image = true;
-            basalt::model::PrefillRequest pr;
             pr.tokens = ids32.data() + at;
             pr.n_tokens = (int) (end - at);
             pr.pos = at;
@@ -257,20 +272,6 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.images = spans.data();
             pr.n_images = (int) spans.size();
             pr.others = rt_.batch_running();
-            const int64_t base = at;
-            pr.progress = [this, base](int k) {
-                runtime_.pp_reached = std::max(runtime_.pp_reached, base + k);
-                progress_line("PP", base + k);
-                basalt::core::progress_beat();
-            };
-            pr.live = [this, base](int k) {
-                basalt::core::progress_beat();
-                const double ms = std::chrono::duration<double, std::milli>(Clock::now() - r0).count();
-                if (ms - live_ms_ < 500.0 && ms >= live_ms_) return;
-                live_ms_ = ms;
-                progress_line("PL", base + k);
-            };
-            pr.stop = [this] { return runtime_.halted(); };
             {
                 const basalt::core::trace::Scope cs(basalt::core::trace::Site::prefill_chunk);
                 mark_first_phase(FirstTokenTiming::Other);
@@ -281,7 +282,7 @@ Flow SessionRequest::read_to(int64_t to) {
         } else if (image) {
             const Block& b = blocks_[next_block_++];
             mark_first_phase(FirstTokenTiming::Other);
-            r = rt_.session().prefill_embeddings(b.rows->data(), b.n_rows, at, b.grid);
+            r = rt_.session().prefill_embeddings(b.rows->data(), b.n_rows, at, b.grid, pr);
             mark_first_phase(FirstTokenTiming::Read);
             at += b.n_rows;
         } else {
@@ -304,7 +305,6 @@ Flow SessionRequest::read_to(int64_t to) {
             }
             const int grid = gs.grid;
             const int64_t end = gs.end;
-            basalt::model::PrefillRequest pr;
             pr.tokens = ids32.data() + at;
             pr.n_tokens = (int) (end - at);
             pr.pos = at;
@@ -315,20 +315,6 @@ Flow SessionRequest::read_to(int64_t to) {
                 pr.next_tokens = ids32.data() + end;
                 pr.next_n = gs.next_n;
             }
-            const int64_t base = at;
-            pr.progress = [this, base](int k) {
-                runtime_.pp_reached = std::max(runtime_.pp_reached, base + k);
-                progress_line("PP", base + k);
-                basalt::core::progress_beat();
-            };
-            pr.live = [this, base](int k) {
-                basalt::core::progress_beat();
-                const double ms = std::chrono::duration<double, std::milli>(Clock::now() - r0).count();
-                if (ms - live_ms_ < 500.0 && ms >= live_ms_) return;
-                live_ms_ = ms;
-                progress_line("PL", base + k);
-            };
-            pr.stop = [this] { return runtime_.halted(); };
             if (const int64_t stride = runtime_.o.prompt_cache_stride; stride > 0 && runtime_.o.prompt_cache > 0 && ppl == nullptr) {
                 if (branch_at_ > at && branch_at_ < end) pr.cut = (int) (branch_at_ - at);
                 pr.edge = [this, base, stride](int k) {
