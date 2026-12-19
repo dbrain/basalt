@@ -152,6 +152,8 @@ class Mistral5Template:
                     _join(pieces, [text] if text else [])
                 if pieces and isinstance(pieces[-1], str):
                     pieces[-1] = pieces[-1].rstrip(" ")
+                if enable_thinking is False and not any(isinstance(p, tuple) for p in pieces):
+                    pieces.insert(0, ("",))             # as it was generated below: the kept conversation matches
                 for p in pieces:
                     if isinstance(p, tuple):
                         ctl(THINK)

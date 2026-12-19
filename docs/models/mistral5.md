@@ -112,7 +112,7 @@ apart. A user turn of text and then one picture is rendered with the picture fir
 
 - Reasoning effort: `low`, `high` (the default) and `max`. `minimal` is `low`, `medium` is `high`, `xhigh` is `max`. The
   release has no switch for thinking: `none` asks for `low` and writes the reply's reasoning block empty, so the reply is
-  the answer alone.
+  the answer alone. Earlier replies without reasoning render with the same empty block then, so a kept conversation is reused.
 - Tool calls: one `[TOOL_CALLS]name[ARGS]{json}` per call, several in one reply; the reply's thinking comes back as
   `reasoning_content` and the calls as `tool_calls`, whole or streamed. `tool_choice` `required` or a named function opens the
   call for the model; `none` leaves the tools out of the prompt.

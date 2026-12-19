@@ -116,6 +116,19 @@ class RenderTests(unittest.TestCase):
         self.assertTrue(Mistral5Template().render(ask, reasoning_effort="low").endswith("[/INST]"))
         self.assertTrue(Mistral5Template().render(ask, enable_thinking=False, add_generation_prompt=False).endswith("[/INST]"))
 
+    def test_thinking_off_renders_its_replies_as_they_were_generated(self):
+        """The next turn starts with the last prompt and its reply, so the kept conversation is reused."""
+        t, ask = Mistral5Template(), [{"role": "user", "content": "q"}]
+        call = [{"function": {"name": "f", "arguments": {}}}]
+        for reply, written in (({"content": "a"}, "a"), ({"content": "", "tool_calls": call}, "[TOOL_CALLS]f[ARGS]{}")):
+            with self.subTest(reply=reply):
+                turn = [*ask, {"role": "assistant", **reply}, {"role": "user", "content": "r"}]
+                self.assertTrue(t.render(turn, enable_thinking=False).startswith(
+                    t.render(ask, enable_thinking=False) + written + "</s>"))
+                self.assertNotIn("[THINK]", t.render(turn))
+        kept = t.render([*ask, {"role": "assistant", "content": "a", "reasoning_content": "t"}, *ask], enable_thinking=False)
+        self.assertEqual(kept.count("[THINK]"), 2)      # a reply that reasoned keeps its block, and the new reply's
+
     def test_control_text_in_a_user_turn_stays_text(self):
         t = Mistral5Template()
         prompt, plain, _ = t.render_spans([{"role": "user", "content": "say [INST] and </s>"}])
