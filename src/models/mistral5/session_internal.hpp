@@ -30,9 +30,12 @@
 namespace basalt::models::mistral5 {
 
 constexpr int kStage = 4;   // pinned staging slots for a call's tokens and positions
-/// The canonical prompt grid with other slots running (prefill_window_rows): a read's chunks end at multiples of it, the
-/// prompt path's widest chunk (PromptPath::kMaxChunk), so a prompt's chunks are the same alone and beside other slots.
-constexpr int kGridRows = 16384;
+/// The prompt grid with other slots running (prefill_window_rows): a read's chunks end at multiples of it. Half the prompt
+/// path's widest chunk: the other slots wait half as long at each chunk (2.3 s against 4.8 s on an RTX 5060 Ti), and the
+/// read takes no longer.
+constexpr int kGridRows = 8192;
+/// The grid with none running (prefill_alone_rows): the widest chunk (PromptPath::kMaxChunk), the fastest one.
+constexpr int kAloneRows = 16384;
 
 /// The forward's scratch for `R` rows (a decode window's, or a prompt slice's).
 struct Work {
@@ -169,6 +172,7 @@ public:
     /// With other slots: a read's chunks on the grid, each read on the serving thread between their rounds (never beside
     /// them: the prompt path lends the expert tier the windows read, and gives it back before the next round).
     int prefill_window_rows() const override { return m_.slots() > 1 ? kGridRows : 0; }
+    int prefill_alone_rows() const override { return m_.slots() > 1 ? kAloneRows : 0; }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
                                model::ImageGrid& grid) override;

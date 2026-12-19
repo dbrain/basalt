@@ -38,7 +38,8 @@ uint64_t pass_row_bytes(const Geometry& g) { return (uint64_t) kStreams * g.n_em
 
 }  // namespace
 
-static_assert(PromptPath::kMaxChunk == kGridRows, "a grid chunk is one chunk of the prompt path");
+static_assert(PromptPath::kMaxChunk == kAloneRows, "a lone read's grid chunk is one chunk of the prompt path");
+static_assert(PromptPath::kMaxChunk % kGridRows == 0, "a chunk beside other slots is a part of one");
 
 PromptPath::PromptPath(Mistral5Model& m) : m_(m), w_(std::make_unique<Work>()) {}
 
