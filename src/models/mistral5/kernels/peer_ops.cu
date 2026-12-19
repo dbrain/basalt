@@ -103,6 +103,12 @@ __global__ void __launch_bounds__(kThreads) latent_combine_add_kernel(const floa
     for (int i = threadIdx.x; i < width; i += kThreads) o[i] = o[i] * inv * norm[i];
 }
 
+__global__ void scatter_rows_kernel(const float4* __restrict__ rows, const int32_t* __restrict__ dst, int width4,
+                                    float4* __restrict__ out) {
+    const size_t r = blockIdx.x, o = dst[r];
+    for (int i = threadIdx.x; i < width4; i += blockDim.x) out[o * width4 + i] = rows[r * width4 + i];
+}
+
 }  // namespace
 
 void split_expert_ids(const int32_t* ids, const uint8_t* is_peer, int n_pairs, int32_t* ids_local, int32_t* ids_peer,
@@ -111,6 +117,14 @@ void split_expert_ids(const int32_t* ids, const uint8_t* is_peer, int n_pairs, i
     split_expert_ids_kernel<<<(unsigned) ((n_pairs + 255) / 256), 256, 0, (cudaStream_t) stream>>>(
         ids, is_peer, n_pairs, ids_local, ids_peer);
     check("split_expert_ids");
+}
+
+void scatter_rows(const float* rows, const int32_t* dst, int n, int width, float* out, void* stream) {
+    if (n <= 0) return;
+    if (width % 4 != 0) throw std::runtime_error("mistral5 scatter_rows: a width that is not a multiple of 4");
+    scatter_rows_kernel<<<(unsigned) n, 192, 0, (cudaStream_t) stream>>>(reinterpret_cast<const float4*>(rows), dst, width / 4,
+                                                                         reinterpret_cast<float4*>(out));
+    check("scatter_rows");
 }
 
 void latent_partial_sum(const float* e, const int32_t* ids, const float* w, int rows, int k, int width, float* partial,

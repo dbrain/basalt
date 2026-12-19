@@ -27,6 +27,7 @@ struct RouterArgs;
 namespace basalt::models::mistral5 {
 
 class PeerPrompt;
+class SparsePrompt;
 class Session;
 struct Work;
 
@@ -65,6 +66,9 @@ public:
     bool begin(cudaStream_t st, int rows, bool& windows, std::string& err);
     /// The rows a chunk of the open buffers takes.
     int chunk_rows() const { return rows_; }
+    /// Whether a short read can go by its choices alone (sparse_prompt.hpp): every expert off the card is in RAM or runs on
+    /// its second card.
+    bool short_reads() const;
     /// A pass: up to pass_cap() chunks of chunk_rows() rows, each with its own streams and rows (use), run block by
     /// block, so every chunk of the pass reads each layer's staged experts and those off the card are copied in once a
     /// pass rather than once a chunk. 1 when no expert is off the card or there is no room beside the buffers.
@@ -164,6 +168,8 @@ private:
     std::vector<int32_t*> pass_io_;
     bool hold_ = false;
     std::unique_ptr<PeerPrompt> peer_;
+    std::unique_ptr<SparsePrompt> sparse_;
+    const float* lat_ = nullptr;        // the latent rows latent() took last
     // the copies of one layer in one direction, queued by issue() as one batched call (flush_copies)
     std::vector<void*> batch_dst_;
     std::vector<const void*> batch_src_;

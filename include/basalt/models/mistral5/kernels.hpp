@@ -65,6 +65,8 @@ void latent_partial_sum(const float* e, const int32_t* ids, const float* w, int 
 /// out[r] = rms(sum_{j: ids_local[r*k+j] >= 0} w[r][j] * e[r * k + j] + partial[r]) * norm.
 void latent_combine_add(const float* e, const int32_t* ids_local, const float* w, const float* partial, int rows, int k,
                         int width, const float* norm, float eps, float* out, void* stream);
+/// out[dst[i]] = rows[i] (n rows of `width` values, a multiple of 4).
+void scatter_rows(const float* rows, const int32_t* dst, int n, int width, float* out, void* stream);
 /// y = a + b over n values.
 void add(const float* a, const float* b, float* y, int64_t n, void* stream);
 /// lo[i] = bf16(x[i] - hi[i]) in place over hi[i] = bf16(x[i]): x's BF16 split hi + lo (about 16 significant bits), for

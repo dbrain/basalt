@@ -14,6 +14,7 @@
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/peer_prompt.hpp"
 #include "models/mistral5/session_internal.hpp"
+#include "models/mistral5/sparse_prompt.hpp"
 
 #include <cublas_v2.h>
 
@@ -135,6 +136,7 @@ bool PromptPath::init(std::string& err) {
     }
     blas_ = h;
     cublasSetMathMode(h, CUBLAS_DEFAULT_MATH);
+    sparse_ = std::make_unique<SparsePrompt>(m_);
     peer_ = std::make_unique<PeerPrompt>(m_);
     if (!peer_->init(err)) return false;
     return open_bounce(err);
@@ -184,6 +186,7 @@ cudaError_t PromptPath::alloc_all() {
 }
 
 void PromptPath::free_all() {
+    if (sparse_) sparse_->end();
     for (void* p : bufs_) cudaFree(p);
     bufs_.clear();
     if (staging_) cudaFree(staging_);
@@ -195,6 +198,11 @@ void PromptPath::free_all() {
     pass_io_.clear();
     hold_ = false;
     if (peer_) peer_->end(nullptr);
+}
+
+bool PromptPath::short_reads() const {
+    const core::ExpertTier* tier = m_.tier();
+    return tier && sparse_ && (tier->peers().empty() || tier->peer_homes() <= 0 || (peer_ && peer_->eligible()));
 }
 
 void PromptPath::use(int s) {
@@ -241,8 +249,12 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
     // the room: the buffers, and two layers' staging of the experts off the card, which grows as the tier lends
     uint64_t own = work_bytes(rows_) + kMargin;
     int most = most_off();
+    const bool sparse = most > 0 && rows_ <= SparsePrompt::kMaxRows && short_reads() &&
+                        (tier->peer_homes() <= 0 || (peer_ && peer_->active()));
+    if (sparse) own += sparse_->bytes(rows_);
+    const auto stage_slots = [&] { return sparse ? SparsePrompt::slots(rows_, most) : 2 * most; };
     for (int round = 0;; ++round) {
-        const uint64_t need = own + 2 * (uint64_t) most * slot;   // above the tier's floor
+        const uint64_t need = own + (uint64_t) stage_slots() * slot;   // above the tier's floor
         size_t free_b = 0, total_b = 0;
         if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) {
             err = "cannot query free memory for the prompt path";
@@ -258,7 +270,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
             rows_ = fit_ = std::max(kMinChunk, rows_ / 2);
             basalt::log::info("basalt mistral5", "prompt path: chunks of %d rows (the card is %llu MiB short for wider)", rows_,
                               (unsigned long long) (short_b >> 20));
-            own = work_bytes(rows_) + kMargin;
+            own = work_bytes(rows_) + kMargin + (sparse ? sparse_->bytes(rows_) : 0);
             round = -1;
             continue;
         }
@@ -273,7 +285,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
     // Keep the single-chunk row boundaries. Changing the width can change the products' rounding.
     // Use only the remaining room for extra streams, without another lend or a smaller chunk.
     int pass = 1;
-    if (most > 0 && rows_ < want) {
+    if (most > 0 && rows_ < want && !sparse) {
         size_t free_b = 0, total_b = 0;
         if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) {
             err = "cannot query free memory for prompt passes";
@@ -288,9 +300,13 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
     cudaError_t status = alloc_all();
     stage_n_ = most;
     if (status == cudaSuccess && most > 0) {
-        const size_t bytes = 2 * (size_t) most * slot + 4096;   // zeroed past the last blob: the products read past it
+        const size_t bytes = (size_t) stage_slots() * slot + 4096;   // zeroed past the last blob: the products read past it
         status = cudaMalloc((void**) &staging_, bytes);
         if (status == cudaSuccess) status = cudaMemsetAsync(staging_, 0, bytes, copy_);
+    }
+    if (status == cudaSuccess && sparse && !sparse_->begin(rows_, bufs_, staging_, stage_slots(), copy_, err)) {
+        err.clear();
+        return fallback();
     }
     if (status != cudaSuccess) {
         cudaGetLastError();
@@ -330,6 +346,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
                 dn[(size_t) l * NE + e] = nullptr;
                 continue;
             }
+            if (!src.dev && sparse) continue;   // its entry follows the layer's choices
             const uint8_t* dev = src.dev;
             if (!dev) {
                 dev = staging_ + ((size_t) (l & 1) * stage_n_ + k) * slot;
@@ -365,6 +382,7 @@ bool PromptPath::end(cudaStream_t st, std::string& err) {
     began_ = false;
     cudaStreamSynchronize(st);
     cudaStreamSynchronize(copy_);
+    if (sparse_->active()) basalt::log::info("basalt mistral5", "%s", sparse_->summary().c_str());
     free_all();
     return restore_tier(st, err);
 }
@@ -467,7 +485,7 @@ void PromptPath::flush_copies(cudaMemcpyKind kind, cudaStream_t st) {
 }
 
 void PromptPath::start(cudaStream_t st) {
-    if (!staging_) return;
+    if (!staging_ || sparse_->active()) return;
     cudaEventRecord(done_[0], st);   // the chunk before's last reads of the staging come first
     cudaEventRecord(done_[1], st);
     for (int l = 0; l < std::min(2, m_.geo().n_moe); ++l) issue(l);
@@ -593,6 +611,7 @@ void expert_products(const Geometry& g, const ExpertBufs& b, const unsigned long
 
 void PromptPath::latent(const float* lat, int rows, cudaStream_t st) {
     const int LT = m_.geo().n_latent;
+    lat_ = lat;
     mx::quantize_tokens(lat, rows, LT, LT, xq_lat_, st);
 }
 
@@ -600,6 +619,11 @@ void PromptPath::experts(int l, const int32_t* ids, const float* rw, int rows, f
     const Geometry& g = m_.geo();
     const int NE = g.n_expert;
     const int32_t* local_ids = peer_ ? peer_->launch(l, xq_lat_, ids, rw, rows, st) : ids;
+    if (sparse_->active()) {
+        sparse_->experts(l, lat_, xq_lat_, local_ids, rows, eb_, reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE),
+                         reinterpret_cast<const unsigned long long*>(dn_ptrs_ + (size_t) l * NE), out, st);
+        return;
+    }
     if (staging_) cudaStreamWaitEvent(st, copied_[l & 1], 0);
     expert_products(g, eb_, reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE),
                     reinterpret_cast<const unsigned long long*>(dn_ptrs_ + (size_t) l * NE), xq_lat_, rows, local_ids, rows,
@@ -612,6 +636,7 @@ void PromptPath::experts(int l, const int32_t* ids, const float* rw, int rows, f
 
 void PromptPath::combine(int l, const float* ex_rows, const float* rw, int rows, const float* norm, float eps,
                          float* latn, cudaStream_t st) {
+    if (sparse_->active()) sparse_->finish(st);
     if (peer_) peer_->combine(l, ex_rows, rw, rows, norm, eps, latn, st);
     else latent_combine(ex_rows, rw, rows, m_.geo().n_used, m_.geo().n_latent, norm, eps, latn, st);
 }
