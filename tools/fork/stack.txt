@@ -1,6 +1,7 @@
-# The open upstream pull requests the fork runs, one a line: number, the commit tested, why.
-# tools/fork/stack.sh rebuilds the branch `kob-stack` from `main` and this list. Drop a line once upstream has merged it
-# (or something better), move its commit to take an update.
+# The open upstream pull requests this fork's main carries, one a line: number, the commit merged, why. Each is one merge
+# commit in main ("stack: upstream #N (commit): why"). tools/fork/stack.sh says which upstream has merged since and which
+# moved, and merges a line that is new. Once upstream has one (or something better): git revert -m 1 its merge commit, or
+# let the merge of upstream main resolve to theirs, and drop the line.
 3271 6ac7b1546 peer experts: the rare "planned for the peer but is not resident" stop
 3245 4fbfc9fad prompt: a peer card's experts run on the peer
 3099 cf47674de BF16 projections reuse activations across rows
