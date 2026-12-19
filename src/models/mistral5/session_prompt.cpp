@@ -177,6 +177,8 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     head_rows_ = 0;
     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the prompt failed"};
     if (done == r.n_tokens) stale_ = false;
+    // the other slots' windows run next: the copies go back in the read's time, not in theirs
+    if (r.between && !prompt_end(err)) return {model::Status::Error, "mistral5: " + err};
     return {};
 }
 

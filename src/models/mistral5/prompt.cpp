@@ -218,7 +218,9 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
     // the buffers' rows: the read's, in steps of kMinChunk, at most kMaxChunk
     if (!began_) fit_ = kMaxChunk;   // a fresh read tries the widest buffers again
     const int want = std::min(fit_, (std::max(rows, 1) + kMinChunk - 1) / kMinChunk * kMinChunk);
-    if (began_ && rows_ >= want) return true;
+    // a read's short tail gives the wide buffers back: the sparse path on narrow ones saves more than a lend costs
+    const bool to_sparse = want <= SparsePrompt::kMaxRows && rows_ > SparsePrompt::kMaxRows && short_reads();
+    if (began_ && rows_ >= want && !to_sparse) return true;
     if (began_ && !end(st, err)) return false;
     rows_ = want;
     const Geometry& g = m_.geo();
