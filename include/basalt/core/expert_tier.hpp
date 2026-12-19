@@ -249,7 +249,6 @@ public:
     /// copied before it returns. Homes stay.
     void lend_all();
     /// On failure no_room distinguishes a lend that can safely stay out from a query, allocation or restore error.
-    ///
     /// `held_by_caches`: the bytes the model's caches hold from the card; a take-back that falls short by no more than that
     /// is logged as information, not as a warning (the caches grew into the room the lend gave up).
     bool reclaim(std::string& err, bool restore = false, bool* no_room = nullptr, uint64_t held_by_caches = 0);
@@ -349,8 +348,6 @@ public:
     /// The host bytes of (layer, e): its pinned RAM place, else the mapped file when the file holds experts; null when
     /// neither has it (it is on a card).
     const uint8_t* host_blob(int layer, int e) const;
-    /// The expert at rank `r` (0 the hottest) of the layer's routing profile.
-    int profile_expert(int layer, int r) const { return ranked(layer, r); }
     /// The pinned RAM bytes of (layer, e) when it is page-locked in host RAM (even if also resident on main VRAM), else null.
     const uint8_t* pinned_blob(int layer, int e) const;
     /// The first second card (null without any): for "is there a second card" questions; per-layer work takes peer_for.
