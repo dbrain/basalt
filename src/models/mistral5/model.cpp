@@ -500,6 +500,7 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
         s.profile_layer_lo = 0;
     }
     s.lend_segment = 128ull << 20;   // a long prompt borrows part of the copies (PromptPath::begin)
+    if (layers == g.n_moe + 1) s.lend_last = g.n_moe;   // the drafter's
     if (cudaHostAlloc((void**) &tier_rows_, (size_t) window_rows() * g.n_used * g.n_latent * sizeof(float),
                       cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
         cudaGetLastError();

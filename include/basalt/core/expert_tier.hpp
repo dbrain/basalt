@@ -127,6 +127,9 @@ struct ExpertTierSpec {
     /// Bytes of each segment the base arena of copies is mapped in, so a prompt or the caches can borrow part of it
     /// (ExpertTier::lend) and the rest keep their experts; 0: one allocation, which only lend_all gives up.
     uint64_t lend_segment = 0;
+    /// A layer whose copies a bounded lend gives up last, after every other layer's: a drafter's, whose missing experts are
+    /// left out of its sum instead of computed elsewhere, so they cost accepted drafts. -1: none.
+    int lend_last = -1;
     /// Per-tier device scratch blob slots reserved for non-evicting fetch() transfers of cold RAM misses (0: off,
     /// fetch() claims permanent LRU slots as before). When > 0, all pinned RAM misses are eligible for PCIe fetch:
     /// misses that satisfy admit_uses/admit_margin claim a permanent slot, while cold misses stage into scratch

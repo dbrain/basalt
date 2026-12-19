@@ -267,7 +267,10 @@ bool ExpertTier::open_base(int64_t per_layer, std::string& err) {
         // The arena's tail goes first, so a lend takes the deepest slot of every layer in turn: the layers with the most
         // copies give up the most, down to a common level. The experts off the card then stay as even across the layers
         // as the copies allow, and a prompt's staging (two layers of the most off the card) stays small.
+        // ExpertTierSpec::lend_last's slots lie before all of them.
         std::stable_sort(order.begin(), order.end(), [&](int32_t a, int32_t b) {
+            const bool la = layer_of[(size_t) a] == s_.lend_last, lb = layer_of[(size_t) b] == s_.lend_last;
+            if (la != lb) return la;
             const int64_t ka = k_of[(size_t) a], kb = k_of[(size_t) b];
             return ka != kb ? ka < kb : layer_of[(size_t) a] < layer_of[(size_t) b];
         });

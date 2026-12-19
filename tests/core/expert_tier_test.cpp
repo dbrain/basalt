@@ -384,6 +384,57 @@ int main() {
         }
         cudaFreeHost(h_rows);
     }
+    // ExpertTierSpec::lend_last: the layer with the most copies keeps every one of them while the others give up theirs
+    {
+        core::ExpertTierSpec spec;
+        spec.area = "basalt test";
+        spec.name = "test";
+        spec.n_layers = kLayers;
+        spec.n_expert = kExperts;
+        spec.top_k = 1;
+        spec.n_embd = kDim;
+        spec.n_ff = kDim;
+        for (int l = 0; l < kLayers; ++l) spec.layers.push_back({kQ4K, kQ4K, (uint64_t) l * kExperts * blob, blob, 0.f});
+        spec.path = path;
+        spec.fd = fd;
+        spec.range = core::FileRange(path, 0, data.size());
+        spec.diag_tier_ram = kExperts;
+        spec.diag_tier_vram = 24;
+        spec.admit_uses = 1;
+        spec.layer_weights = {1.f, 1.f, 1.5f};
+        spec.lend_segment = 2ull << 20;
+        spec.lend_last = 2;
+        core::ExpertTier tier(spec);
+        float* h_rows = nullptr;
+        CHECK(cudaHostAlloc((void**) &h_rows, 128 * kDim * sizeof(float), cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess);
+        core::LoadPlan plan;
+        std::string err;
+        core::ExpertTier::Reserve reserve;
+        bool ok = tier.open(reserve, h_rows, plan, err);
+        if (ok) {
+            core::Loader loader;
+            ok = loader.run(plan, err) && tier.attach(err);
+        }
+        CHECK(ok);
+        CHECK(tier.partial_lend());
+        auto held = [&](int l) {
+            int n = 0;
+            for (int e = 0; e < kExperts; ++e) n += tier.locate(l, e).dev != nullptr;
+            return n;
+        };
+        if (ok) {
+            int before[kLayers];
+            for (int l = 0; l < kLayers; ++l) before[l] = held(l);
+            size_t free_b = 0, total_b = 0;
+            core::gpu_mem_info(&free_b, &total_b);
+            CHECK(tier.lend((uint64_t) free_b - tier.free_floor() + (uint64_t) tier.slots() * blob / 3));
+            CHECK(held(2) == before[2]);
+            CHECK(held(0) < before[0] && held(1) < before[1]);
+            CHECK(tier.reclaim(err, /*restore=*/true));
+            for (int l = 0; l < kLayers; ++l) CHECK(held(l) == before[l]);
+        }
+        cudaFreeHost(h_rows);
+    }
     // a second card holding homes of its own: a lookup of one of them is a second card hit, and its slots hold the pack's bytes
     if (n_dev >= 2) {
         core::ExpertTierSpec spec;
