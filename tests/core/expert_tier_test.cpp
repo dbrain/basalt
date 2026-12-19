@@ -366,6 +366,21 @@ int main() {
             CHECK(bytes_right());
             run(200);   // and the restored tier keeps working
             CHECK(bytes_right());
+            // prompt after prompt, a few lends each: the experts the hot ones push out of the kept slots come back too
+            for (int l = 0; l < kLayers; ++l)
+                for (int e = 0; e < kExperts; ++e) had[(size_t) l * kExperts + e] = tier.locate(l, e).dev != nullptr;
+            for (int p = 0; p < 4; ++p) {
+                core::gpu_mem_info(&free_b, &total_b);
+                CHECK(tier.lend((uint64_t) free_b - tier.free_floor() + arena / 2));
+                core::gpu_mem_info(&free_b, &total_b);
+                CHECK(tier.lend((uint64_t) free_b - tier.free_floor() + spec.lend_segment));
+                CHECK(tier.reclaim(err, /*restore=*/true));
+            }
+            same = true;
+            for (int l = 0; l < kLayers; ++l)
+                for (int e = 0; e < kExperts; ++e) same = same && had[(size_t) l * kExperts + e] == (tier.locate(l, e).dev != nullptr);
+            CHECK(same);
+            CHECK(bytes_right());
         }
         cudaFreeHost(h_rows);
     }

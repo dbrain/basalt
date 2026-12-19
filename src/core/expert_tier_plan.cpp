@@ -336,7 +336,10 @@ void ExpertTier::keep_hottest(const std::vector<int64_t>& keep) {
                 if (src >= lo && src < lo + kept) continue;
                 while (owner_[(size_t) d] >= 0 && hot[(size_t) owner_[(size_t) d]]) ++d;
                 const int e = owner_[(size_t) src];
-                if (owner_[(size_t) d] >= 0) res_[base + owner_[(size_t) d]] = -1;
+                if (owner_[(size_t) d] >= 0) {   // it leaves the card too, and comes back with the lent slots' experts
+                    recall(l, d, 1);
+                    res_[base + owner_[(size_t) d]] = -1;
+                }
                 cudaMemcpyAsync(const_cast<uint8_t*>(slot_ptr((int32_t) d)), slot_ptr(src), blob_bytes_at(l, e),
                                 cudaMemcpyDeviceToDevice, copy_stream_);
                 owner_[(size_t) d] = e;
@@ -388,7 +391,10 @@ void ExpertTier::keep_hottest(const std::vector<int64_t>& keep) {
             };
             auto move_slot = [&](int32_t src, int32_t dst) {
                 const int e = owner_[(size_t) src];
-                if (owner_[(size_t) dst] >= 0) res_[base + owner_[(size_t) dst]] = -1;
+                if (owner_[(size_t) dst] >= 0) {
+                    recall(l, dst, 1);
+                    res_[base + owner_[(size_t) dst]] = -1;
+                }
                 cudaMemcpyAsync(const_cast<uint8_t*>(slot_ptr(dst)), slot_ptr(src), blob_bytes_at(l, e),
                                 cudaMemcpyDeviceToDevice, copy_stream_);
                 owner_[(size_t) dst] = e;
