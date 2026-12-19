@@ -149,8 +149,12 @@ peer on PCIe 4.0 x4 (6.8 GB/s) decoded 17% slower than the main card alone.
 ## Flags
 
 - `--max-context N`: default 32,768, 1,024 up to 1,048,576 (the model's training length; there is no scaling to go past it).
-- `--spec N`: the verify window with the MTP drafter (default 4: the anchor and three drafts); below 2 the drafter is off
+- `--spec N`: the widest verify window (default 16, the most). The MTP drafter fills at most four rows of it (the anchor and
+  three drafts); prompt lookup (`--suffix-draft`) and a grammar's forced tokens may fill the rest. Below 2 the drafter is off
   and not loaded.
+- `--expert-columns-gib N`: RAM for a second copy of the experts' down matrices, by column (default: up to half of the RAM
+  still free; about 23 GiB holds them all; 0: none). The squared ReLU leaves about one inner value in six nonzero, so the CPU
+  reads a sixth of a down matrix instead of all of it. Same bits. On a Ryzen 5600X with DDR4 the CPU's experts run 40% faster.
 - `--kv fp8|int8`: the attention cache's rows (default fp8).
 
 ## Speed

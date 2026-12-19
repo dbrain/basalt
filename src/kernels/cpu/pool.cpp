@@ -477,7 +477,8 @@ void ExpertPool::run_group_task(int g, int i, uint32_t epoch) {
     const int r1 = lo + part_row_tail(part + 1, pd, hi - lo, group_tail_);
     const NativeFmt& jf = mjobs_[e].fmt ? *mjobs_[e].fmt : *nfmt_;
     if (fused_[(size_t) e].ready.load(std::memory_order_acquire) == 0)
-        help_until_ready(e, epoch, mjobs_[e].blob + jf.down_off + (size_t) r0 * jf.d_row, (size_t) (r1 - r0) * jf.d_row);
+        help_until_ready(e, epoch, mjobs_[e].blob + jf.down_off + (size_t) r0 * jf.d_row,
+                         mjobs_[e].by_column() ? 0 : (size_t) (r1 - r0) * jf.d_row);
     native_down_range(e, r0, r1);
 }
 
@@ -542,8 +543,9 @@ void ExpertPool::drain(int id, uint32_t epoch) {
                 // the wait would leave the memory bus idle, so it first pulls this part's down rows into the cache
                 const NativeFmt& jf = mjobs_[e].fmt ? *mjobs_[e].fmt : *nfmt_;
                 if (fused_[(size_t) e].ready.load(std::memory_order_acquire) == 0) {
-                    prefetch_until_ready(e, mjobs_[e].blob + jf.down_off + (size_t) r0 * jf.d_row,
-                                         (size_t) (r1 - r0) * jf.d_row);
+                    if (!mjobs_[e].by_column())   // which columns is not known yet
+                        prefetch_until_ready(e, mjobs_[e].blob + jf.down_off + (size_t) r0 * jf.d_row,
+                                             (size_t) (r1 - r0) * jf.d_row);
                     if (fused_[(size_t) e].ready.load(std::memory_order_acquire) == 0) wait_ready(e);
                 }
                 native_down_range(e, r0, r1);
@@ -694,6 +696,10 @@ void ExpertPool::native_down_range(int e, int r0, int r1) {
     }
     const void* hq[MAXT];
     for (int t = 0; t < j.nt; ++t) hq[t] = sb.hq[t];
+    if (j.by_column()) {
+        mxfp4_columns_down(j.cols, (int) jf.n_ff, hq, j.nt, j.out, r0, r1);
+        return;
+    }
     native_down_rows(jf, j.blob, hq, j.nt, j.out, r0, r1);
 }
 
@@ -849,6 +855,12 @@ int ExpertPool::split_multi_batch(const NativeFmt& f, ExpertJobMulti* jobs, int 
     fused_d_parts_ = (std::min)((int) f.n_embd, (std::max)(1, (int) std::lround(tpt * threads * (1.0 - gu_share) / nb)));
     fused_gu_gran_ = 1;
     fused_d_gran_ = 1;
+    bool columns = false;
+    for (int e = 0; !columns && e < nb; ++e) columns = jobs[e].by_column();
+    if (columns) {   // a band is the least a part takes; the down halves read less than their bytes, the others get more parts
+        fused_d_gran_ = kMxColBand;
+        fused_d_parts_ = (std::max)(1, (int) f.n_embd / kMxColBand);
+    }
     if (any_exl3) {
         fused_gu_gran_ = (any_stq && f.n_ff % 32 == 0) ? 32 : 16;
         fused_d_gran_ = kExl3Had;

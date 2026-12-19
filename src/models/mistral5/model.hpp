@@ -94,6 +94,7 @@ public:
     model::PeerHooks* peer() const override;
 
     const Pack& pack() const { return pack_; }
+    int file() const { return fd_; }   ///< the open pack
     const Geometry& geo() const { return pack_.geo; }
     const std::vector<BlockWeights>& blocks() const { return blocks_; }
     const MtpWeights* mtp() const { return mtp_ ? &mtp_w_ : nullptr; }

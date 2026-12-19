@@ -7,6 +7,7 @@
 #include "basalt/platform/compiler.hpp"
 #include "basalt/platform/cpu.hpp"
 #include "basalt/platform/memory.hpp"
+#include "models/mistral5/down_columns.hpp"
 #include "models/mistral5/model.hpp"
 
 #include <algorithm>
@@ -64,6 +65,7 @@ struct TierExperts::Impl {
     std::vector<uint8_t> quant;          // [rows_cap] a row with a pair off the card
     std::vector<int32_t> uniq;           // [pairs] a layer's distinct choices
     std::vector<cpu::ExpertJobMulti> jobs;
+    DownColumns columns;
     std::vector<int> job_of;
     kernels::NativeExpertLayout layout{};   // the card's experts' kernels, which a second card runs too (same bits)
     std::vector<int32_t> ids;               // [pairs] a visit's snapshot of ids_m
@@ -112,7 +114,7 @@ struct TierExperts::Impl {
         for (int p = 0; p < n; ++p)
             ids[(size_t) p] = std::atomic_ref<int32_t>(ids_m[p]).load(std::memory_order_relaxed);
         const size_t base = (size_t) layer * n_expert;
-        // the second card's pairs first: it computes them from the same rows while the pool does the RAM ones
+        // the second card computes its pairs from the same rows while the pool does the RAM ones
         core::PeerExperts* peer = tier->peer_for(layer);
         bool peer_on = false;
         if (peer) {
@@ -120,11 +122,6 @@ struct TierExperts::Impl {
                 const int e = ids[(size_t) p];
                 kind[(size_t) p] = e >= 0 && e < n_expert && on_peer[base + e] ? 2 : 0;
                 peer_on = peer_on || kind[(size_t) p] == 2;
-            }
-            std::string err;
-            if (peer_on && !peer->launch_layout(layer, layout, x_m, ids.data(), rows, k, kind.data(), err, out_m)) {
-                fail("the second card: " + err);
-                return;
             }
         }
         std::fill(job_of.begin(), job_of.end(), -1);
@@ -138,6 +135,7 @@ struct TierExperts::Impl {
                 j = nj++;
                 jobs[(size_t) j] = cpu::ExpertJobMulti{};
                 jobs[(size_t) j].blob = blob[base + e];
+                jobs[(size_t) j].cols = columns.find(layer, e);
             }
             cpu::ExpertJobMulti& job = jobs[(size_t) j];
             job.nact[job.nt] = acts + (size_t) r * cpu::kNativeActBytes;
@@ -147,12 +145,13 @@ struct TierExperts::Impl {
         const cpu::NativeFmt& f = tier->fmt(layer);
         for (int r = 0; r < rows; ++r)
             if (quant[(size_t) r]) cpu::native_quant_act(f, x_m + (size_t) r * width, acts + (size_t) r * cpu::kNativeActBytes);
-        if (nj > 0) {
-            tier->pool()->start_split_multi_native(f, jobs.data(), nj);
-            tier->pool()->finish_split_multi_native();
-        }
+        // the pool's workers start before this thread launches the second card's work: the window waits for the pool far more
+        // often than for that card
+        const bool pooled = nj > 0 && tier->pool()->start_split_multi_native(f, jobs.data(), nj);
         std::string err;
-        if (peer_on && !peer->finish(out_m, err)) fail("the second card: " + err);
+        const bool launched = peer_on && peer->launch_layout(layer, layout, x_m, ids.data(), rows, k, kind.data(), err, out_m);
+        if (pooled) tier->pool()->finish_split_multi_native();
+        if (peer_on && (!launched || !peer->finish(out_m, err))) fail("the second card: " + err);
     }
 
     void serve() {
@@ -366,6 +365,7 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
     }
     // the hand-off stays up even with every expert on the card: SLEEP gives the card's copies back
     p.off = true;
+    p.columns.make(m.pack(), tier, m.file(), down_columns_gib());
     p.learn_layers = g.n_moe;
     if (p.off) {
         p.server = std::thread([&p] { p.serve(); });

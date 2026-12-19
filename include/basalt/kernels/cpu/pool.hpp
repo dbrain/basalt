@@ -21,6 +21,7 @@
 #pragma once
 
 #include "basalt/kernels/cpu/expert.hpp"
+#include "basalt/kernels/cpu/mxfp4_columns.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/platform/cpu.hpp"
 
@@ -42,6 +43,9 @@ namespace basalt::kernels::cpu {
 struct ExpertJobMulti {
     const uint8_t* blob = nullptr;
     int nt = 0;
+    /// The blob's MXFP4 down matrix by column (mxfp4_columns.hpp), read in place of its rows up to kMxColMaxT tokens. Null: none.
+    const uint8_t* cols = nullptr;
+    bool by_column() const { return cols != nullptr && nt <= kMxColMaxT; }
     const ActQ* act[MAXT] = {};
     float* out[MAXT] = {};
     /// a native pack's activations (the layer's `vec_dot_type`), one per token.
