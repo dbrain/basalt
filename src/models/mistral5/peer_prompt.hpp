@@ -81,7 +81,6 @@ private:
     uint8_t* is_peer_dev_ = nullptr;
     int32_t* ids_local_ = nullptr;
     int32_t* ids_peer_ = nullptr;
-    float* partial_main_ = nullptr;
     uint8_t* host_bounce_ = nullptr;
 
     std::vector<uint8_t> is_peer_host_;

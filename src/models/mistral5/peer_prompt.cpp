@@ -2,6 +2,7 @@
 #include "models/mistral5/peer_prompt.hpp"
 #include "models/mistral5/session_internal.hpp"
 
+#include "basalt/core/cuda_cc.hpp"
 #include "basalt/core/device_take.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/kernels/expert_plan.hpp"
@@ -57,9 +58,9 @@ bool PeerPrompt::init(std::string& err) {
         int major = 0, minor = 0;
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, c.device);
         cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, c.device);
-        if (major < 12) {
+        if (!core::cuda_cc_peer_compiled(major, minor)) {
             basalt::log::info("basalt mistral5",
-                              "peer prompt: skipping GPU %d (sm_%d%d < sm_120); keeping host staging for its layers",
+                              "peer prompt: skipping GPU %d (this build has no sm_%d%d kernels); keeping host staging for its layers",
                               c.device, major, minor);
             continue;
         }
@@ -117,7 +118,6 @@ void PeerPrompt::free_read_bufs() {
     is_peer_dev_ = nullptr;
     ids_local_ = nullptr;
     ids_peer_ = nullptr;
-    partial_main_ = nullptr;
     if (host_bounce_) {
         cudaFreeHost(host_bounce_);
         host_bounce_ = nullptr;
@@ -233,7 +233,6 @@ bool PeerPrompt::begin(int rows, cudaStream_t main_st) {
     is_peer_dev_ = (uint8_t*) am(is_peer_host_.size());
     ids_local_ = (int32_t*) am((size_t) rows * k * sizeof(int32_t));
     ids_peer_ = (int32_t*) am((size_t) rows * k * sizeof(int32_t));
-    partial_main_ = (float*) am((size_t) rows * LT * sizeof(float));
     if (!ok || cudaMemcpyAsync(is_peer_dev_, is_peer_host_.data(), is_peer_host_.size(), cudaMemcpyHostToDevice, main_st) !=
                    cudaSuccess) {
         cudaGetLastError();
@@ -334,10 +333,10 @@ void PeerPrompt::combine(int l, const float* ex_rows, const float* rw, int rows,
     if (active_ && last_layer_ == l) {
         const int LT = g.n_latent, k = g.n_used;
         const size_t out_off = mx::act_bytes(rows_, LT) + 2 * (size_t) rows_ * k * sizeof(int32_t) + 64;
-        const size_t out_b = (size_t) rows * LT * sizeof(float);
         cudaStreamWaitEvent(main_st, cards_[(size_t) last_card_].done, 0);
-        cudaMemcpyAsync(partial_main_, host_bounce_ + out_off, out_b, cudaMemcpyHostToDevice, main_st);
-        latent_combine_add(ex_rows, ids_local_, rw, partial_main_, rows, k, LT, norm, eps, latn, main_st);
+        // read in place from page-locked memory: a copy would queue on the copy engine behind the next layers' experts
+        latent_combine_add(ex_rows, ids_local_, rw, reinterpret_cast<const float*>(host_bounce_ + out_off), rows, k, LT, norm, eps, latn,
+                           main_st);
         last_layer_ = -1;
         last_card_ = -1;
     } else {

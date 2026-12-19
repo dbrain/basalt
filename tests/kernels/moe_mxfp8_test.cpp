@@ -247,6 +247,12 @@ void mxfp4_bench() {
 int main(int argc, char** argv) {
     int ndev = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) return 77;
+    int cc_major = 0;
+    cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, 0);
+    if (cc_major < 10) {   // an older peer card: the MXFP4 product's f16 form is all it runs
+        if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) return mxfp4_bench(), 0;
+        return mxfp4_section();
+    }
 
     if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) {
         const int E = 2304, F = 1152, n = 128, rows = 4096, k_used = 8, pairs = rows * k_used;

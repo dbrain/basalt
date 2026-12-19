@@ -68,6 +68,9 @@ __device__ __forceinline__ void mma_mxfp8(float* c, const unsigned* a, unsigned 
                                           unsigned sfb) {
     constexpr unsigned short kBid = (unsigned short) KS;
     constexpr unsigned short kTid = 0;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 1000
+    (void) c, (void) a, (void) b0, (void) b1, (void) sfa, (void) sfb, (void) kBid, (void) kTid;   // step_f16 in its place
+#else
     if constexpr (BF4)
         asm volatile("mma.sync.aligned.kind::mxf8f6f4.block_scale.scale_vec::1X.m16n8k32.row.col.f32.e4m3.e2m1.f32.ue8m0 "
                      "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3}, {%10}, {%11,%12}, {%13}, {%14,%15};\n"
@@ -80,7 +83,36 @@ __device__ __forceinline__ void mma_mxfp8(float* c, const unsigned* a, unsigned 
                      : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
                      : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1),
                        "r"(sfa), "h"(kBid), "h"(kTid), "r"(sfb), "h"(kBid), "h"(kTid));
+#endif
 }
+
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800 && __CUDA_ARCH__ < 1000
+// An older peer card (PEER_ADA, PEER_AMPERE) has no FP8 tensor cores: the same W4A8 block product on two f16 k16 MMAs.
+// An E4M3 code's magnitude bits in f16's exponent and mantissa are its value times 2^-8, an E2M1 code's its value times
+// 2^-14, subnormals included, so both operands are exact and cost shifts alone; the sum of a 32-value block is the same
+// number the block-scaled MMA scales, up to its FP32 accumulation. The k of a fragment are split into bytes 0, 1 and
+// 2, 3 of each word, alike in both operands.
+constexpr float kF16Codes = 4194304.0f;   // 2^22
+template <int HI> __device__ __forceinline__ uint32_t byte_pair(uint32_t w) { return __byte_perm(w, 0u, HI ? 0x4342u : 0x4140u); }
+template <int HI> __device__ __forceinline__ uint32_t e4m3_f16(uint32_t w) {
+    const uint32_t x = byte_pair<HI>(w);
+    return ((x << 8) & 0x80008000u) | ((x << 7) & 0x3F803F80u);
+}
+template <int HI> __device__ __forceinline__ uint32_t e2m1_f16(uint32_t w) {   // codes in bits 5..2 of each byte
+    const uint32_t x = byte_pair<HI>(w);
+    return ((x << 10) & 0x80008000u) | ((x << 7) & 0x0E000E00u);
+}
+// UE8M0: 2^(u - 127), 0 as 2^-127, the NaN code as 0 (as the caller masks it for the block-scaled MMA)
+__device__ __forceinline__ float ue8m0(uint32_t u) {
+    return u == 0xFFu ? 0.0f : u == 0u ? __uint_as_float(0x00400000u) : __uint_as_float(u << 23);
+}
+__device__ __forceinline__ void mma_f16(float* d, const uint32_t* a, uint32_t b0, uint32_t b1) {
+    asm("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+        : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
+        : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+}
+#define BASALT_MXFP8_F16 1
+#endif
 
 // ---------------------------------------------------------------------------------------- planning & quantizer
 
@@ -365,12 +397,41 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
                 sfb[r] = v & ~__vcmpeq4(v, 0xffffffffu);
             }
 
+#ifdef BASALT_MXFP8_F16
+            // the scales of this lane's own two rows (group, group + 8) and two columns (2 tig, 2 tig + 1)
+            uint32_t ua[4][2], ub[4][2];
+#pragma unroll
+            for (int mt = 0; mt < 4; ++mt)
+#pragma unroll
+                for (int h = 0; h < 2; ++h) ua[mt][h] = asc[warp_m * 64 + mt * 16 + h * 8 + group];
+#pragma unroll
+            for (int r = 0; r < 4; ++r)
+#pragma unroll
+                for (int e = 0; e < 2; ++e) {
+                    const uint8_t* p = bs + (b_tile_row<SWIGLU>(warp_n, r) + 2 * tig + e) * kB4Row;
+                    ub[r][e] = W4 ? (uint32_t) p[0] | (uint32_t) p[kB4Block] << 8 | (uint32_t) p[2 * kB4Block] << 16 |
+                                        (uint32_t) p[3 * kB4Block] << 24
+                                  : 0u;
+                }
+            (void) sfa;
+#endif
             auto step = [&]<int KS>() {
                 unsigned af[4][4];
 #pragma unroll
                 for (int mt = 0; mt < 4; ++mt)
                     ldsm4(af[mt][0], af[mt][1], af[mt][2], af[mt][3],
                           smem_addr(as + swa(warp_m * 64 + mt * 16 + a_row, KS * 32 + a_col)));
+#ifdef BASALT_MXFP8_F16
+                uint32_t fa[4][2][4];
+                float xa[4][2];
+#pragma unroll
+                for (int mt = 0; mt < 4; ++mt) {
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) fa[mt][0][i] = e4m3_f16<0>(af[mt][i]), fa[mt][1][i] = e4m3_f16<1>(af[mt][i]);
+#pragma unroll
+                    for (int h = 0; h < 2; ++h) xa[mt][h] = ue8m0((ua[mt][h] >> (8 * KS)) & 0xFFu) * kF16Codes;
+                }
+#endif
 #pragma unroll
                 for (int r = 0; r < 4; ++r) {
                     unsigned b0, b1;
@@ -385,8 +446,23 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
                         b0 = *reinterpret_cast<const uint32_t*>(q + 4 * tig);
                         b1 = *reinterpret_cast<const uint32_t*>(q + 16 + 4 * tig);
                     }
+#ifdef BASALT_MXFP8_F16
+                    const uint32_t b00 = e2m1_f16<0>(b0), b01 = e2m1_f16<0>(b1), b10 = e2m1_f16<1>(b0), b11 = e2m1_f16<1>(b1);
+                    const float xb[2] = {ue8m0((ub[r][0] >> (8 * KS)) & 0xFFu), ue8m0((ub[r][1] >> (8 * KS)) & 0xFFu)};
+#pragma unroll
+                    for (int mt = 0; mt < 4; ++mt) {
+                        float d[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                        mma_f16(d, fa[mt][0], b00, b01);
+                        mma_f16(d, fa[mt][1], b10, b11);
+#pragma unroll
+                        for (int h = 0; h < 2; ++h)
+#pragma unroll
+                            for (int e = 0; e < 2; ++e) acc[mt][r][2 * h + e] += d[2 * h + e] * xa[mt][h] * xb[e];
+                    }
+#else
 #pragma unroll
                     for (int mt = 0; mt < 4; ++mt) mma_mxfp8<KS, W4>(acc[mt][r], af[mt], b0, b1, sfa[mt], sfb[r]);
+#endif
                 }
             };
             step.template operator()<0>();
@@ -610,8 +686,21 @@ void write_table(const BlobTable& t, unsigned long long* dst, void* stream) {
     ck("write_table");
 }
 
+namespace {
+bool runs_mxfp8_weights() {
+    int dev = 0, major = 0;
+    cudaGetDevice(&dev);
+    cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
+    return major >= 10;
+}
+}  // namespace
+
 void run(const Product& p, void* stream) {
     if (p.blocks <= 0 || p.n <= 0) return;
+    if (!p.w_mxfp4 && !runs_mxfp8_weights()) {
+        basalt::log::error("basalt", "prefill mxfp8: MXFP8 weights need the FP8 tensor cores of sm_100 or newer");
+        std::exit(1);
+    }
     if (p.w_rows % kBR != 0 || p.w_cols % kBK != 0 || p.n > 1024) {
         basalt::log::error("basalt", "prefill mxfp8: bad shape [%lld x %lld] n=%d",
                            (long long) p.w_rows, (long long) p.w_cols, p.n);
