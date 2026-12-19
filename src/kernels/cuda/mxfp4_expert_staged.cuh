@@ -107,7 +107,9 @@ __global__ void __launch_bounds__(256) native_gu_staged_kernel(
 }
 
 // The down rows alone (n_ff 4096) as native_down_multi_kernel's generic path, each warp's row staged in shared memory by
-// cp.async first.
+// cp.async first. The entries go kStDnNc at a time: a decode group has one or two, and room for GRP_NC of them would leave
+// shared memory for two blocks an SM.
+constexpr int kStDnNc = 2;
 template<bool DEP>
 __global__ void __launch_bounds__(256) native_down_staged_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                                  const int32_t* __restrict__ grp_start,
@@ -116,7 +118,7 @@ __global__ void __launch_bounds__(256) native_down_staged_kernel(const unsigned 
                                                                  const block_q8_1* __restrict__ hq, NativeExpertLayout L,
                                                                  float* __restrict__ out) {
     __shared__ alignas(16) uint8_t buf[kStBuf];
-    __shared__ alignas(16) uint8_t shq[GRP_NC * (kStNff / 32) * 36];
+    __shared__ alignas(16) uint8_t shq[kStDnNc * (kStNff / 32) * 36];
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int r = blockIdx.x * 8 + warp;
     uint8_t* wr = buf + warp * kStDnBytes;
@@ -129,8 +131,8 @@ __global__ void __launch_bounds__(256) native_down_staged_kernel(const unsigned 
         const uint8_t* src = reinterpret_cast<const uint8_t*>(grp_ptr[g]) + L.down_off + (size_t) r * L.d_row;
         for (int u = lane; u < kStDnBytes / 16; u += 32) mxfp4_cp_async_ca_16(wr + u * 16, src + u * 16);
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
-        for (int e = e0; e < e1; e += GRP_NC) {
-            const int n = min(GRP_NC, e1 - e);
+        for (int e = e0; e < e1; e += kStDnNc) {
+            const int n = min(kStDnNc, e1 - e);
             if (e != e0) __syncthreads();   // every warp is done with the entries in shared memory
             const uint8_t* hs = reinterpret_cast<const uint8_t*>(hq) + (size_t) e * kEntBytes;
             for (int u = threadIdx.x; u < n * kEntBytes / 16; u += 256) mxfp4_cp_async_ca_16(shq + u * 16, hs + u * 16);
@@ -143,20 +145,11 @@ __global__ void __launch_bounds__(256) native_down_staged_kernel(const unsigned 
                 float s1[1];
                 row_dot_multi<39, 1, true, false, 0>(wr, xs, off1, 1, hb, lane, s1);
                 if (lane == 0) out[(size_t) ent_dst[e] * L.n_embd + r] = s1[0];
-            } else if (n == 2) {
+            } else {
                 const int off2[2] = {0, hb};
                 float s2[2];
                 row_dot_multi<39, 2, true, false, 0>(wr, xs, off2, 2, hb, lane, s2);
                 if (lane < 2) out[(size_t) ent_dst[e + lane] * L.n_embd + r] = s2[lane];
-            } else {
-                int off[GRP_NC];
-#pragma unroll
-                for (int c = 0; c < GRP_NC; ++c) off[c] = min(c, n - 1) * hb;
-                float s[GRP_NC];
-                row_dot_multi<39, GRP_NC, false, false, 0>(wr, xs, off, n, hb, lane, s);
-#pragma unroll
-                for (int c = 0; c < GRP_NC; ++c)
-                    if (c < n && lane == c) out[(size_t) ent_dst[e + c] * L.n_embd + r] = s[c];
             }
         }
     }

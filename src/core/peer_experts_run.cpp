@@ -43,8 +43,38 @@ bool tile_layer(const basalt::kernels::NativeExpertLayout& L) {
            major >= 12;
 }
 
+/// A plan packed to its own groups and entries, in the fields' order of Meta; the pointers are the device block's.
+struct PackedPlan {
+    unsigned long long* ptr;
+    int32_t *start, *dst, *tok, *count, *out_row;
+    int words;
+};
+
+/// Packs the host plan `m` in place (every field moves down, in order) for the device block `dev`.
+PackedPlan pack_plan(Meta& m, void* dev, int groups, int rows) {
+    int32_t* const h = (int32_t*) &m;
+    int32_t* const d = (int32_t*) dev;
+    int at = 2 * groups;   // ptr[groups] is where it was
+    auto put = [&](const int32_t* from, int n) {
+        std::memmove(h + at, from, (size_t) n * sizeof(int32_t));
+        int32_t* const to = d + at;
+        at += n;
+        return to;
+    };
+    PackedPlan p{};
+    p.ptr = (unsigned long long*) dev;
+    p.start = put(m.start, groups + 1);
+    p.dst = put(m.dst, rows);
+    p.tok = put(m.tok, rows);
+    p.count = put(m.count, 4);
+    p.out_row = put(m.out_row, rows);
+    p.words = at;
+    return p;
+}
+
 /// A layer's experts for the plan block `dm` (device): the tile products on rows in `xh`, h in `scratch`, rows into `out`.
-void tile_experts(const basalt::kernels::NativeExpertLayout& L, int n_expert, const Meta* dm, int pairs, const void* xh,
+template<class Plan>
+void tile_experts(const basalt::kernels::NativeExpertLayout& L, int n_expert, const Plan* dm, int pairs, const void* xh,
                   void* scratch, float* out, cudaStream_t s) {
     namespace moe = basalt::kernels::moe;
     const moe::TilePlan p{dm->ptr, dm->start, dm->count, dm->dst, dm->tok, pairs};
@@ -518,16 +548,22 @@ bool PeerExperts::launch_layout(int64_t layer, const kernels::NativeExpertLayout
         return ck(cudaMemcpyAsync(h_out_, d_out_, (size_t) rows * n_embd_ * sizeof(float), cudaMemcpyDeviceToHost, s),
                   "results", err);
     }
-    if (!ck(cudaMemcpyAsync(d_x_, direct ? x : h_x_, (size_t) (n_tok * n_embd_) * sizeof(float), cudaMemcpyHostToDevice, s), "input", err) ||
-        !ck(cudaMemcpyAsync(d_meta_, h_meta_, offsetof(Meta, vec_off), cudaMemcpyHostToDevice, s), "plan", err))
-        return false;
-    Meta* dm = (Meta*) d_meta_;
+    // The rows and the plan are read where they are (pinned, mapped) by the quantize launch, as arm()'s are: a copy of a
+    // few KB costs the card's copy engine several times the kernels' own start.  The plan is packed to the entries it has.
+    const float* from = direct ? x : h_x_;
+    if (from != x_host_) {
+        if (!ck(cudaHostGetDevicePointer((void**) &x_map_, const_cast<float*>(from), 0), "mapped activations", err)) return false;
+        x_host_ = from;
+    }
+    if (!meta_map_ && !ck(cudaHostGetDevicePointer(&meta_map_, h_meta_, 0), "mapped plan", err)) return false;
+    const PackedPlan pp = pack_plan(*(Meta*) h_meta_, d_meta_, groups, rows);
+    const PackedPlan* dm = &pp;
     if (tile_layer(L)) {
         basalt::kernels::PdlScope peer_plain(false);
-        basalt::kernels::moe::rows_xh(L, d_x_, (int) n_tok, (uint16_t*) d_q8_, nullptr, nullptr, 0, s);
+        basalt::kernels::moe::rows_xh(L, x_map_, (int) n_tok, (uint16_t*) d_q8_, meta_map_, d_meta_, pp.words, s);
         tile_experts(L, (int) n_expert_, dm, rows, d_q8_, d_scratch_, d_out_, s);
     } else {
-        basalt::kernels::quantize_q8_1_rows(d_x_, n_tok, n_embd_, d_q8_, s);
+        basalt::kernels::quantize_q8_1_rows_copy(x_map_, n_tok, n_embd_, d_q8_, meta_map_, d_meta_, pp.words, s);
         basalt::kernels::native_grouped_set_mma_hint(rows >= 2 * groups);   // several entries per expert
         const bool dep_prev = basalt::kernels::native_grouped_set_dependents(false);
         basalt::kernels::native_expert_grouped(L, dm->ptr, dm->start, dm->count, dm->dst, dm->tok, groups, rows, d_q8_,
