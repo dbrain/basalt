@@ -246,11 +246,16 @@ void SessionRequest::slot_init(BSlot& sl) {
 
 Flow SessionRequest::restore_image() {
     const int64_t positions = (int64_t) incoming->live.ids.size();
+    // Admission backed the prompt's positions, and the stored conversation can be longer (a prompt that leaves it midway):
+    // idle conversations give the pool the rest, as they do for a read.
+    const int b = rt_.active_slot();
+    const basalt::model::Result back = rt_.pool_back(b, positions, b != 0);
     // a conversation stored by a build whose running state had another layout is read again, not mounted
-    bool sized = incoming->live.state_a.size() == rt_.running_bytes_at(positions);
+    bool sized = back.ok() && incoming->live.state_a.size() == rt_.running_bytes_at(positions);
     for (const ConvCheckpoint& c : incoming->checkpoints)
         sized = sized && c.state_a.size() == rt_.running_bytes_at((int64_t) c.ids.size());
-    basalt::model::Result r = !sized ? basalt::model::Result{basalt::model::Status::Error, "its running state has another size"}
+    basalt::model::Result r = !back.ok() ? back
+                              : !sized ? basalt::model::Result{basalt::model::Status::Error, "its running state has another size"}
                               : incoming_kv ? rt_.session().restore_cells_read(incoming->kv, *incoming_kv, positions)
                                             : rt_.session().restore_cells(incoming->kv, positions);
     if (r.ok()) r = rt_.restore_running_from(incoming->live.state_a, positions);
