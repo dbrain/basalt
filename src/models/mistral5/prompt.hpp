@@ -186,7 +186,9 @@ private:
     std::vector<std::vector<Staged>> ram_;           // [moe layer] the experts copied in, by staging slot
     // the pass: each chunk's streams [rows_][kStreams][E] and rows [2][rows_] (chunk 0's are the work's own)
     static constexpr int kMaxPass = 64;
-    static constexpr int kPassChunks = 3;   // the chunks of a pass at most: a stop waits for the pass in hand
+    // the chunks of a pass at most (BASALT_MISTRAL5_PASS_CHUNKS): a stop waits for the pass in hand. A chunk beside the first
+    // costs only its streams (~290 MiB for 8192 rows), and each saves a copy of every expert off the card.
+    static constexpr int kPassChunks = 8;
     std::vector<float*> pass_streams_;
     std::vector<int32_t*> pass_io_;
     bool hold_ = false, first_pending_ = false;

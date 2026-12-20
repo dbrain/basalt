@@ -32,19 +32,28 @@ namespace basalt::models::mistral5 {
 
 constexpr int kStage = 4;   // pinned staging slots for a call's tokens and positions
 constexpr int kHistoryRows = 40;   // the MTP rows of the slots of one draft_batch, at most, in one call (the matvec parity test's widest window)
-/// The prompt grid with other slots running (prefill_window_rows): a read's chunks end at multiples of it. Half the prompt
-/// path's widest chunk: the other slots wait half as long at each chunk (2.3 s against 4.8 s on an RTX 5060 Ti), and the
-/// read takes no longer.
+/// The unit of the prompt grids (kSharedRows, kAloneRows): half the prompt path's widest chunk, and the chunk a pass beside
+/// running slots reads in (2.3 s a chunk on an RTX 5060 Ti).
 constexpr int kGridRows = 8192;
 /// The grid with none running (prefill_alone_rows): the widest chunk (PromptPath::kMaxChunk), the fastest one.
 constexpr int kAloneRows = 16384;
-/// The grid with other slots running, as the environment asks: BASALT_MISTRAL5_SHARED_CHUNK=16384 reads the widest chunks there
-/// too. The other slots wait longer at each chunk, and the experts a chunk displaces come back half as often.
+/// The grid with other slots running: four kGridRows chunks, read as one pass of the prompt path where the card has room
+/// (each layer's experts copied in once for all four, the tier's loan taken and given back once). The other slots wait
+/// longer at each piece, but five busy agents finished 18% sooner (350 s against 425 s) than with kGridRows pieces, which
+/// copied every expert off the card in again for each 8192 rows. BASALT_MISTRAL5_SHARED_CHUNK sets another multiple.
+constexpr int kSharedRows = 4 * kGridRows;
+inline int grid_env(const char* name, int dflt) {
+    const char* env = std::getenv(name);
+    const int v = env ? std::atoi(env) : 0;
+    return v >= kGridRows && v % kGridRows == 0 && v <= 32 * kGridRows ? v : dflt;
+}
 inline int shared_grid_rows() {
-    static const int rows = [] {
-        const char* env = std::getenv("BASALT_MISTRAL5_SHARED_CHUNK");
-        return env && std::atoi(env) == kAloneRows ? kAloneRows : kGridRows;
-    }();
+    static const int rows = grid_env("BASALT_MISTRAL5_SHARED_CHUNK", kSharedRows);
+    return rows;
+}
+/// The grid with none running, as the environment asks (BASALT_MISTRAL5_ALONE_CHUNK, a multiple of kGridRows).
+inline int alone_grid_rows() {
+    static const int rows = grid_env("BASALT_MISTRAL5_ALONE_CHUNK", kAloneRows);
     return rows;
 }
 
@@ -205,7 +214,7 @@ public:
     /// With other slots: a read's chunks on the grid, each read on the serving thread between their rounds (never beside
     /// them: the prompt path lends the expert tier the windows read, and gives it back before the next round).
     int prefill_window_rows() const override { return m_.slots() > 1 ? shared_grid_rows() : 0; }
-    int prefill_alone_rows() const override { return m_.slots() > 1 ? kAloneRows : 0; }
+    int prefill_alone_rows() const override { return m_.slots() > 1 ? alone_grid_rows() : 0; }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
                                model::ImageGrid& grid) override;

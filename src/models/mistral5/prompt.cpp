@@ -235,7 +235,24 @@ bool PromptPath::short_reads() const {
     return tier && sparse_ && (tier->peers().empty() || tier->peer_homes() <= 0 || (peer_ && peer_->eligible()));
 }
 
-int PromptPath::pass_limit() const { return kPassChunks; }
+int PromptPath::pass_limit() const {
+    static const int n = [] {
+        const char* env = std::getenv("BASALT_MISTRAL5_PASS_CHUNKS");
+        const int v = env ? std::atoi(env) : 0;
+        return v >= 1 && v <= kMaxPass ? v : kPassChunks;
+    }();
+    return n;
+}
+
+// The widest chunk a read starts from (BASALT_MISTRAL5_CHUNK_ROWS): narrower chunks leave room for more of them a pass.
+static int widest_chunk() {
+    static const int n = [] {
+        const char* env = std::getenv("BASALT_MISTRAL5_CHUNK_ROWS");
+        const int v = env ? std::atoi(env) : 0;
+        return v >= PromptPath::kMinChunk && v <= PromptPath::kMaxChunk && v % PromptPath::kMinChunk == 0 ? v : PromptPath::kMaxChunk;
+    }();
+    return n;
+}
 
 void PromptPath::use(int s) {
     w_->streams = pass_streams_[(size_t) s];
@@ -244,7 +261,7 @@ void PromptPath::use(int s) {
 
 bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& err) {
     // the buffers' rows: the read's, in steps of kMinChunk, at most kMaxChunk
-    if (!began_) fit_ = kMaxChunk;   // a fresh read tries the widest buffers again
+    if (!began_) fit_ = widest_chunk();   // a fresh read tries the widest buffers again
     const int want = std::min(fit_, (std::max(rows, 1) + kMinChunk - 1) / kMinChunk * kMinChunk);
     // a read's short tail gives the wide buffers back: the sparse path on narrow ones saves more than a lend costs
     const bool to_sparse = want <= SparsePrompt::kMaxRows && rows_ > SparsePrompt::kMaxRows && short_reads();
@@ -296,7 +313,10 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
     overlap_ = sparse || (peer_ && peer_->active());
     const auto stage_slots = [&] { return sparse ? SparsePrompt::slots(rows_, most) : 2 * most; };
     // the streams of the chunks beside the first one of a pass (a pass copies each layer's experts in once for all of them)
-    uint64_t extra = most > 0 && !sparse ? (uint64_t) (std::min(pass_limit(), (rows + rows_ - 1) / rows_) - 1) * rows_ * pass_row_bytes(g) : 0;
+    const auto extra_of = [&] {
+        return most > 0 && !sparse ? (uint64_t) (std::min(pass_limit(), (rows + rows_ - 1) / rows_) - 1) * rows_ * pass_row_bytes(g) : 0;
+    };
+    uint64_t extra = extra_of();
     for (int round = 0;; ++round) {
         const uint64_t need = own + extra + (uint64_t) stage_slots() * slot;   // above the tier's floor
         size_t free_b = 0, total_b = 0;
@@ -327,6 +347,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
             basalt::log::info("basalt mistral5", "prompt path: chunks of %d rows (the card is %llu MiB short for wider)", rows_,
                               (unsigned long long) (short_b >> 20));
             own = work_bytes(rows_) + kMargin + (sparse ? sparse_->bytes(rows_) : 0);
+            extra = extra_of();   // the narrower chunks' pass asks for its own streams' room
             round = -1;
             continue;
         }
