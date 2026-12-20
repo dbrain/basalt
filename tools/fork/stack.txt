@@ -6,4 +6,4 @@
 3245 ece459351 prompt: a peer card's experts run on the peer
 3099 cf47674de BF16 projections reuse activations across rows
 3233 fd3857c8f a large --max-context no longer costs expert copies up front
-3239 c4e31b7e2 expert down kernel: less shared memory (replaces our kStDnNc change)
+3239 535254669 expert down kernel: less shared memory (replaces our kStDnNc change)
