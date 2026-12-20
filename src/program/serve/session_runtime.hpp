@@ -71,6 +71,10 @@ public:
     bool swap_out(int b);
     bool swap_in(int b);
     basalt::model::Result preempt_for(int b, int64_t positions, basalt::model::Result refused);
+    bool preempts(int b, int64_t positions) const;
+    /// What a running slot replies before a longer request preempts it (prompt_turn_windows), and the longest that waits.
+    static constexpr int64_t kTurnTokens = 256;
+    static constexpr std::chrono::seconds kTurnTime{5};
     void sched_note();
     int sched_running_ = -1, sched_swapped_ = -1;
     int64_t preempted_total_ = 0, sched_preemptions_ = 0;   // preemptions since the start; as the last INFO line said

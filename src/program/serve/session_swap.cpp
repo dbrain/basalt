@@ -56,6 +56,18 @@ basalt::model::Result SessionRuntime::preempt_for(int b, int64_t positions, basa
     return r;
 }
 
+// Whether preempt_for would take room from a running slot for a request of `positions`.
+bool SessionRuntime::preempts(int b, int64_t positions) const {
+    bool any = false;
+    for (int i = 0; i < (int) bs.size(); ++i) {
+        const BSlot& sl = bs[(size_t) i];
+        if (i == b || !sl.active || sl.swapped) continue;
+        if (positions <= sl.p) return false;
+        any = true;
+    }
+    return any;
+}
+
 // A preempted slot back on the card when the pool backs its cells and its next window; false while it cannot.
 bool SessionRuntime::swap_in(int b) {
     BSlot& sl = bs[(size_t) b];
@@ -77,6 +89,7 @@ bool SessionRuntime::swap_in(int b) {
     sl.swap.clear();
     sl.swap_state.clear();
     sl.swapped = false;
+    sl.turn0 = sl.produced;
     basalt::log::info("basalt serve", "KV pool: slot %d resumes at %lld positions (%s)", b, (long long) sl.p, s.kv_pool_line().c_str());
     return true;
 }

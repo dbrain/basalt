@@ -274,6 +274,23 @@ basalt::model::Result SessionRuntime::pool_back(int b, int64_t positions, bool s
         r = s.kv_back(positions);
         if (r.status != basalt::model::Status::Refused) return r;
     }
+    // A read that gave way holds its cells until its request is admitted again, and none is while a running slot waits for
+    // room: without this the two wait for each other for good. The part read goes to the cache, where its request finds it.
+    for (int i = 0; bs[(size_t) b].active && !disk.writing_here() && i < (int) bs.size(); ++i) {
+        BSlot& held = bs[(size_t) i];
+        if (i == b || held.active || !held.cached || !held.partial) continue;
+        basalt::log::info("basalt serve", "KV pool short: slot %d needs %lld positions; slot %d's unfinished read leaves VRAM (%s)", b,
+                          (long long) positions, i, s.kv_pool_line().c_str());
+        bool beside_failed = false;
+        pool_park(i, false, &beside_failed);
+        held.partial = held.partial_from0 = false;
+        held.partial_chunk = 0;
+        held.partial_prompt.clear();
+        held.partial_imgs.clear();
+        if (beside_failed) return {basalt::model::Status::Error, kBesideFailed};
+        r = s.kv_back(positions);
+        if (r.status != basalt::model::Status::Refused) return r;
+    }
     return r;
 }
 

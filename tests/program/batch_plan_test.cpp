@@ -215,6 +215,22 @@ void prompt_yield() {
                                [&] { ++windows; return true; }) && windows == 0 && commands.size() == 2,
           "pending control commands retain their place before extra first windows");
 
+    using basalt::program::serve::prompt_turn_windows;
+    struct Turn { bool active; bool swapped; int64_t produced; int64_t turn0; };
+    std::vector<Turn> turns = {{true, false, 1000, 990}, {true, true, 5, 5}, {false, false, 0, 0}};
+    windows = 0;
+    const auto turn = [&] { ++windows; turns[0].produced += 10; return true; };
+    const auto never = [] { return false; };
+    check(prompt_turn_windows(turns, 256, never, ready, turn) && turns[0].produced == 1250 && windows == 25,
+          "a slot that came back replies its turn from there, and a swapped or idle one is not waited for");
+    check(prompt_turn_windows(turns, 256, never, ready, turn) && windows == 25, "a slot past its turn is preempted at once");
+    turns[0].turn0 = turns[0].produced;
+    check(prompt_turn_windows(turns, 256, [&] { return windows >= 30; }, ready, turn) && windows == 30, "the wait for a turn is bounded");
+    check(prompt_turn_windows(turns, 256, never, ready, [&] { ++windows; turns[0].active = false; return true; }) && windows == 31,
+          "a slot that ends in its turn ends the wait");
+    turns[0] = {true, false, 0, 0};
+    check(!prompt_turn_windows(turns, 256, never, ready, never), "a failed window in a turn is an error");
+
     using basalt::program::serve::prompt_first_windows_before_read;
     constexpr int kNoBeside = (std::numeric_limits<int>::max)();
     check(prompt_first_windows_before_read(true, 16384, 8192, 16384, kNoBeside),

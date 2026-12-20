@@ -523,6 +523,7 @@ public:
         // `swap_state`, the state's head then its regions) and its pool pages back. It resumes, oldest first, once the pool
         // backs it again.
         bool swapped = false;
+        int64_t turn0 = 0;             ///< `produced` when it last came back on the card: its turn counts from there
         std::vector<basalt::core::ConversationKv> swap;
         std::vector<uint8_t> swap_state;
     };

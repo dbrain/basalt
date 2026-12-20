@@ -40,6 +40,19 @@ bool prompt_first_windows(Slots& slots, Halted halted, Ready ready, Next next) {
     return true;
 }
 
+/// A longer request waits to preempt the running slots: each has a turn of `tokens` since it was admitted or came back,
+/// or the replies would make a few tokens between two swaps. `expired` bounds the wait.
+template <class Slots, class Expired, class Ready, class Next>
+bool prompt_turn_windows(Slots& slots, int64_t tokens, Expired expired, Ready ready, Next next) {
+    while (!expired()) {
+        bool owed = false;
+        for (const auto& s : slots) owed = owed || (s.active && !s.swapped && s.produced - s.turn0 < tokens);
+        if (!owed || !ready()) return true;
+        if (!next()) return false;
+    }
+    return true;
+}
+
 /// True when a fresh between-chunks admission read should let newly admitted slots take a bounded first turn before chunk 1.
 inline bool prompt_first_windows_before_read(bool batch_running, int64_t remaining, int window_rows,
                                              int64_t between_min_rows, int beside_rows) {

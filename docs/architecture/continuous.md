@@ -39,7 +39,8 @@ one. It builds on [batched decoding](batching.md): the rounds, the driver and th
   leave VRAM for it first, to RAM or disk.
 - **Swap preemption.** When the pool cannot back a running slot's next window, the newest running slot is preempted: its
   cells (`save_cells`) and its running state (`running_state`) go to RAM and its pages back. A request longer than every
-  running conversation that the pool cannot back preempts the newest running slots; a shorter one waits for a slot's end.
+  running conversation that the pool cannot back preempts the newest running slots, each after a turn of 256 tokens (5 s at most) since it was admitted or came back;
+  a shorter one waits for a slot's end. A read that gave way leaves VRAM when a running slot has no other room.
   Preempted slots resume oldest first once the pool backs them (`restore_cells`, the state written back and
   `running_restored`), and no admission runs while one waits. A swapped slot's tokens are the ones it gives unpreempted:
   the cells and the state come back as they were, and nothing is read again.

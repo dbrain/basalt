@@ -16,7 +16,14 @@ Flow SessionRequest::admit_room() {
     mark_first_phase(FirstTokenTiming::Other);
     if (batch && rt_.pool_waiting() > 0) r = {basalt::model::Status::Refused, "running slots wait for room"};
     else r = rt_.pool_back(b, want, b != 0);
-    if (batch && r.status == basalt::model::Status::Refused && rt_.pool_waiting() == 0) r = rt_.preempt_for(b, want, r);
+    if (batch && r.status == basalt::model::Status::Refused && rt_.pool_waiting() == 0 && rt_.preempts(b, want)) {
+        const auto until = Clock::now() + SessionRuntime::kTurnTime;
+        if (!prompt_turn_windows(rt_.bs, SessionRuntime::kTurnTokens, [&] { return runtime_.halted() || Clock::now() >= until; },
+                                 [&] { return rt_.read_window_ready(); }, [&] { return rt_.next_batch_window(); })) return Flow::error;
+        if (!rt_.drain_split_pipeline()) return Flow::error;
+        r = rt_.pool_back(b, want, b != 0);   // a slot that ended in its turn left its room
+        if (r.status == basalt::model::Status::Refused && rt_.pool_waiting() == 0 && !runtime_.halted()) r = rt_.preempt_for(b, want, r);
+    }
     mark_first_phase(FirstTokenTiming::Kv);
     if (r.ok()) {
         runtime_.admit_backed = want;
