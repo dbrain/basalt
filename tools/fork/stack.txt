@@ -7,3 +7,4 @@
 3099 cf47674de BF16 projections reuse activations across rows
 3233 fd3857c8f a large --max-context no longer costs expert copies up front
 3239 535254669 expert down kernel: less shared memory (replaces our kStDnNc change)
+3612 92fbbc147 staged MXFP4 experts: an empty group leaves no weight copy in flight (#3239's kernels already do: its tests)
