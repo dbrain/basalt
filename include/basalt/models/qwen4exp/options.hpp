@@ -158,6 +158,8 @@ struct Options : CommonOptions {
     /// --clef-head DIR: Clef-2's joint schema head (prefill/clef_head.hpp), loaded with --adapter: a request with
     /// `clef=<spec>` is a capture read the head scores on the card.
     std::string clef_head;
+    /// --kv-disk DIR: back streamed INT8 K/V blocks on disk in this directory (empty = off).
+    std::string kv_disk;
 };
 
 /// The verifier's window rows (Options::window_rows once decided).

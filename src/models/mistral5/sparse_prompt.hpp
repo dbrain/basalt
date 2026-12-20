@@ -29,8 +29,8 @@ public:
     static int slots(int rows, int most);
     /// Its device bytes beside the staging.
     uint64_t bytes(int rows) const;
-    /// For chunks of up to `rows` rows: device buffers through `a`, its pinned ones kept from read to read.
-    bool begin(int rows, std::vector<void*>& bufs, uint8_t* staging, int slots, cudaStream_t copy, std::string& err);
+    /// For chunks of up to `rows` rows: device buffers from `bufs`, its pinned ones kept from read to read.
+    bool begin(int rows, PromptBuffers& bufs, uint8_t* staging, int slots, cudaStream_t copy, std::string& err);
     void end();
     bool active() const { return active_; }
 

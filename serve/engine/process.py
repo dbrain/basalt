@@ -165,11 +165,16 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineT
         """Whether several requests are in progress at once: batch slots, or turns on the one session."""
         return bool(self.batch or self.turns)
 
+    @cached_property
+    def _tl(self) -> threading.local:
+        # Concurrent first reads must agree on the same container.
+        return self.__dict__.setdefault("_tl", threading.local())
+
     # `last`: figures of the last DONE line; per thread with batch slots or turns, since requests run concurrently.
     @property
     def last(self):
         if self.concurrent:
-            tl = self.__dict__.setdefault("_tl", threading.local())
+            tl = self._tl
             if not hasattr(tl, "last"):
                 tl.last = {}
             return tl.last
@@ -179,22 +184,21 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineT
     def last(self, value):
         self.__dict__["_last"] = value
         if self.concurrent:
-            tl = self.__dict__.setdefault("_tl", threading.local())
-            tl.last = value
+            self._tl.last = value
 
     # The batch windows of the engine run in progress on this thread: (windows, tokens in them), counted from its
     # `BT` lines. Only the live figure of the status page; a finished request's windows are the engine's own (`windows`
     # on DONE and BDONE), which also cover its solo runs and every pass.
     def window_stats(self) -> tuple[int, int]:
-        tl = self.__dict__.setdefault("_wtl", threading.local())
+        tl = self._tl
         return getattr(tl, "windows", 0), getattr(tl, "tokens", 0)
 
     def _count_window(self, tokens: int) -> None:
-        tl = self.__dict__.setdefault("_wtl", threading.local())
+        tl = self._tl
         tl.windows, tl.tokens = getattr(tl, "windows", 0) + 1, getattr(tl, "tokens", 0) + tokens
 
     def _reset_windows(self) -> None:
-        tl = self.__dict__.setdefault("_wtl", threading.local())
+        tl = self._tl
         tl.windows = tl.tokens = 0
 
     # `read_ms`: prompt-read time of the request in progress, summed over its engine runs (per thread with batch slots
@@ -202,38 +206,38 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineT
     @property
     def read_ms(self) -> float:
         if self.concurrent:
-            return getattr(self.__dict__.setdefault("_tl", threading.local()), "read_ms", 0.0)
+            return getattr(self._tl, "read_ms", 0.0)
         return self.__dict__.get("_read_ms", 0.0)
 
     @read_ms.setter
     def read_ms(self, value: float):
         self.__dict__["_read_ms"] = value
         if self.concurrent:
-            self.__dict__.setdefault("_tl", threading.local()).read_ms = value
+            self._tl.read_ms = value
 
     # Net read milliseconds and tokens across the request's reporting runs. None means no run reported them.
     @property
     def net_read(self) -> tuple[float, int] | None:
         if self.concurrent:
-            return getattr(self.__dict__.setdefault("_tl", threading.local()), "net_read", None)
+            return getattr(self._tl, "net_read", None)
         return self.__dict__.get("_net_read")
 
     @net_read.setter
     def net_read(self, value: tuple[float, int] | None):
         if self.concurrent:
-            self.__dict__.setdefault("_tl", threading.local()).net_read = value
+            self._tl.net_read = value
         else:
             self.__dict__["_net_read"] = value
 
     # The prompt read of the request in progress on this thread (`progress` is the last line of any request):
     # {"read", "total", "ms"} from its PP/PL lines and "cache" from its RESUME line.
     def prompt_progress(self) -> dict:
-        return dict(getattr(self.__dict__.setdefault("_ptl", threading.local()), "state", None) or {})
+        return dict(getattr(self._tl, "state", None) or {})
 
     def _note_read(self, f: list[str]) -> None:
         """A `PP`/`PL <position> <total> <ms> <tok/s>` line: this thread's read, as well as `progress`."""
         self.progress = (int(f[1]), int(f[2]))
-        tl = self.__dict__.setdefault("_ptl", threading.local())
+        tl = self._tl
         state = dict(getattr(tl, "state", None) or {})
         state.update(read=int(f[1]), total=int(f[2]))
         try:
@@ -258,12 +262,12 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineT
                     update["cap"] = eff_cap
             except ValueError:
                 pass
-        tl = self.__dict__.setdefault("_ptl", threading.local())
+        tl = self._tl
         tl.state = {**(getattr(tl, "state", None) or {}), **update}
 
     def _set_resume_effective(self, eff_prompt: int | None, eff_cap: int | None) -> None:
         """Update this thread's live prompt/cap in logical pass coordinates after a batch sub-run commits."""
-        tl = self.__dict__.setdefault("_ptl", threading.local())
+        tl = self._tl
         state = dict(getattr(tl, "state", None) or {})
         if eff_prompt is not None:
             state["prompt"] = eff_prompt
@@ -272,7 +276,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineT
         tl.state = state
 
     def _reset_read(self) -> None:
-        self.__dict__.setdefault("_ptl", threading.local()).state = None
+        self._tl.state = None
 
     def __init__(self, engine_bin: str, args: list[str], cwd: str | None = None, log: str | None = None,
                  env: dict | None = None, lazy: bool = False):

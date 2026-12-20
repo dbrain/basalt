@@ -1,7 +1,6 @@
 // src/models/mistral5/sparse_prompt.cpp - see sparse_prompt.hpp.
 #include "models/mistral5/sparse_prompt.hpp"
 
-#include "basalt/core/device_take.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/memcpy_batch.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
@@ -44,7 +43,7 @@ uint64_t SparsePrompt::bytes(int rows) const {
     return 2ull * rows * g.n_used * 4 + (uint64_t) kCpuPairs * (4 + (uint64_t) g.n_latent * 4) + (8ull << 20);
 }
 
-bool SparsePrompt::begin(int rows, std::vector<void*>& bufs, uint8_t* staging, int slots, cudaStream_t copy, std::string& err) {
+bool SparsePrompt::begin(int rows, PromptBuffers& bufs, uint8_t* staging, int slots, cudaStream_t copy, std::string& err) {
     const Geometry& g = m_.geo();
     const size_t P = (size_t) kMaxRows * g.n_used;
     if (!h_ids_) {
@@ -62,7 +61,7 @@ bool SparsePrompt::begin(int rows, std::vector<void*>& bufs, uint8_t* staging, i
         }
         h_card_ = h_ids_ + P, h_stage_ = h_card_ + P, h_dst_ = h_stage_ + P;    }
     bool ok = true;
-    const auto a = [&](size_t b) { return core::device_take(bufs, b, ok); };
+    const auto a = [&](size_t b) { return bufs.take(b, ok); };
     ids_card_ = (int32_t*) a((size_t) rows * g.n_used * 4);
     ids_stage_ = (int32_t*) a((size_t) rows * g.n_used * 4);
     cpu_dst_ = (int32_t*) a((size_t) kCpuPairs * 4);
