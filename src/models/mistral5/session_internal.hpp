@@ -21,6 +21,7 @@
 
 #include <cuda_runtime.h>
 
+#include <cstdlib>
 #include <limits>
 #include <map>
 #include <set>
@@ -37,6 +38,15 @@ constexpr int kHistoryRows = 40;   // the MTP rows of the slots of one draft_bat
 constexpr int kGridRows = 8192;
 /// The grid with none running (prefill_alone_rows): the widest chunk (PromptPath::kMaxChunk), the fastest one.
 constexpr int kAloneRows = 16384;
+/// The grid with other slots running, as the environment asks: BASALT_MISTRAL5_SHARED_CHUNK=16384 reads the widest chunks there
+/// too. The other slots wait longer at each chunk, and the experts a chunk displaces come back half as often.
+inline int shared_grid_rows() {
+    static const int rows = [] {
+        const char* env = std::getenv("BASALT_MISTRAL5_SHARED_CHUNK");
+        return env && std::atoi(env) == kAloneRows ? kAloneRows : kGridRows;
+    }();
+    return rows;
+}
 
 /// The forward's scratch for `R` rows (a decode window's, or a prompt slice's).
 struct Work {
@@ -194,7 +204,7 @@ public:
     model::Result prefill_chunk(const model::PrefillRequest& r) override;
     /// With other slots: a read's chunks on the grid, each read on the serving thread between their rounds (never beside
     /// them: the prompt path lends the expert tier the windows read, and gives it back before the next round).
-    int prefill_window_rows() const override { return m_.slots() > 1 ? kGridRows : 0; }
+    int prefill_window_rows() const override { return m_.slots() > 1 ? shared_grid_rows() : 0; }
     int prefill_alone_rows() const override { return m_.slots() > 1 ? kAloneRows : 0; }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,

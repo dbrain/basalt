@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <iterator>
 
 namespace basalt::models::mistral5 {
@@ -59,6 +60,19 @@ constexpr float kLayerSlotWeights[29] = {1.412f, 1.412f, 1.412f, 1.265f, 1.353f,
 constexpr int kTypeF32 = 0;
 constexpr int kTypeBF16 = 30;
 constexpr int kTypeMxfp8 = 46;
+
+// The positions all slots' cells hold together: one context, or what the environment asks, up to every slot's whole context.
+int64_t pool_tokens(int64_t context, int slots) {
+    const char* env = std::getenv("BASALT_MISTRAL5_KV_POOL_TOKENS");
+    if (!env || !*env) return context;
+    char* end = nullptr;
+    const long long asked = std::strtoll(env, &end, 10);
+    if (*end != '\0' || asked <= 0) {
+        basalt::log::warn("basalt mistral5", "BASALT_MISTRAL5_KV_POOL_TOKENS=%s is not a count of tokens: one context's cells", env);
+        return context;
+    }
+    return std::clamp<int64_t>(asked, context, context * slots);
+}
 
 uint64_t mx8_bytes(int64_t rows, int64_t K) { return (uint64_t) rows * (uint64_t) (K / 128) * 132; }
 
@@ -406,7 +420,11 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     // each beside). The start's placement leaves room for one slot's (continuous.md): the others' map as they run, out of
     // the expert tier's slots when the card is short (Session::ensure), unless the tier is frozen and cannot give any up:
     // then every slot's state is left free at the start.
-    const uint64_t cells = cell_bytes(g, kv_, mtp_) * (uint64_t) want + (uint64_t) slots_ * (4ull << 20);
+    // BASALT_MISTRAL5_KV_POOL_TOKENS raises what the slots' cells hold together past one context (at most every slot's), so
+    // long conversations run beside each other instead of taking turns. Cells map as conversations grow, so the room is
+    // the experts' until it is used.
+    const int64_t pooled = pool_tokens(want, slots_);
+    const uint64_t cells = cell_bytes(g, kv_, mtp_) * (uint64_t) pooled + (uint64_t) slots_ * (4ull << 20);
     kv_pool_.pool.set_budget(cells + (uint64_t) slots_ * slot_bytes(g, mtp_));
     const uint64_t need = cells + core::policy::slot_state_room(slot_bytes(g, mtp_), slots_, req.diag_tier_frozen) +
                           batch_bytes(g, batch_rows_, want) + kModuleRoom;
