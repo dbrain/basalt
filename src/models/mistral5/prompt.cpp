@@ -220,7 +220,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
     const int want = std::min(fit_, (std::max(rows, 1) + kMinChunk - 1) / kMinChunk * kMinChunk);
     // a read's short tail gives the wide buffers back: the sparse path on narrow ones saves more than a lend costs
     const bool to_sparse = want <= SparsePrompt::kMaxRows && rows_ > SparsePrompt::kMaxRows && short_reads();
-    if (began_ && rows_ >= want && !to_sparse) return true;
+    if (began_ && rows_ >= want && !to_sparse && places_hold()) return true;
     if (began_ && !end(st, err)) return false;
     rows_ = want;
     const Geometry& g = m_.geo();
@@ -386,7 +386,24 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
         err = "cannot write the prompt's expert tables";
         return false;
     }
+    seen_res_ = tier->residency_table();
+    seen_ram_ = tier->ram_table();
+    seen_peer_.clear();
+    for (const auto& p : tier->peers()) seen_peer_.push_back(p->residency());
     began_ = true;
+    return true;
+}
+
+// Whether the experts are where the open tables say. A read's short tail runs in windows with the path open, and those
+// windows promote experts: a table from before them names slots that hold another expert now, or no place at all.
+bool PromptPath::places_hold() {
+    core::ExpertTier* tier = m_.tier();
+    tier->settle();   // a move under way lands first: it would change a place after the look
+    if (tier->tier_failed() || tier->residency_table() != seen_res_ || tier->ram_table() != seen_ram_) return false;
+    const auto& ps = tier->peers();
+    if (ps.size() != seen_peer_.size()) return false;
+    for (size_t i = 0; i < ps.size(); ++i)
+        if (ps[i]->residency() != seen_peer_[i]) return false;
     return true;
 }
 

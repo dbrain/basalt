@@ -171,6 +171,10 @@ private:
     std::vector<int32_t*> pass_io_;
     bool hold_ = false;
     std::unique_ptr<PeerPrompt> peer_;
+    bool places_hold();
+    // the tier's places as begin() wrote them into the tables
+    std::vector<int32_t> seen_res_, seen_ram_;
+    std::vector<std::vector<int32_t>> seen_peer_;
     std::unique_ptr<SparsePrompt> sparse_;
     const float* lat_ = nullptr;        // the latent rows latent() took last
     // the copies of one layer in one direction, queued by issue() as one batched call (flush_copies)

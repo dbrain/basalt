@@ -119,6 +119,8 @@ void SparsePrompt::experts(int l, const float* lat, const void* xq_lat, const in
         up_h_[(size_t) e] = (unsigned long long) (uintptr_t) dev;
         dn_h_[(size_t) e] = dev ? up_h_[(size_t) e] + L.down_off : 0;
         if (count_[(size_t) e] == 0 || dev) continue;
+        if (!tier->host_blob(l, e))
+            throw std::runtime_error("sparse prompt: expert " + std::to_string(e) + " of layer " + std::to_string(l) + " has no place to read from");
         slot_[(size_t) e] = kCpu;
         busy_.push_back({e, count_[(size_t) e]});
     }

@@ -158,12 +158,12 @@ bool PeerPrompt::begin(int rows, cudaStream_t main_st) {
         const int ci = tier->peer_card_index(l);
         if (ci < 0 || (size_t) ci >= cards_.size() || !cards_[(size_t) ci].supported) continue;
         for (int e = 0; e < NE; ++e) {
-            const core::ExpertTier::Source src = tier->locate(l, e);
-            if (!src.dev && src.peer) {
+            // a home here counts even beside a copy on the main card: the read's lend may take that copy, and RAM has none
+            if (const uint8_t* home = tier->peer_for(l)->slot_ptr(l, e)) {
                 is_peer_host_[(size_t) l * NE + e] = 1;
                 layer_has_peer_[(size_t) l] = 1;
-                up_tables[(size_t) ci][(size_t) l * NE + e] = src.peer;
-                dn_tables[(size_t) ci][(size_t) l * NE + e] = src.peer + L.down_off;
+                up_tables[(size_t) ci][(size_t) l * NE + e] = home;
+                dn_tables[(size_t) ci][(size_t) l * NE + e] = home + L.down_off;
                 ++total_peer_experts;
             }
         }
