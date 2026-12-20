@@ -13,3 +13,4 @@
 3431 5a863deba mistral5: a batched draft step runs the routed experts beside its mixer, and the slots' MTP rows go in one call
 3397 d716a5c58 MXFP4 gate/up experts: a warp's second row pair loads while the first is multiplied (runs in place of #3239's gate/up kernel)
 3318 27452b7c4 MXFP4 down experts on an sm_8x card: a row's second half loads while the first is multiplied (runs in place of #3239's down kernel there)
+3376 6e4e313b5 mistral5: one attention launch for the passes of a prompt chunk
