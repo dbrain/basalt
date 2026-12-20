@@ -152,6 +152,12 @@ bool native_grouped_set_gu_overlap(bool on) {
     t_gu_overlap = on;
     return prev;
 }
+static thread_local bool t_overlap = true;
+bool native_grouped_set_overlap(bool on) {
+    const bool prev = t_overlap;
+    t_overlap = on;
+    return prev;
+}
 bool native_grouped_set_dependents(bool on) {
     const bool prev = t_dependents;
     t_dependents = on;
@@ -584,6 +590,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
     }
     if (g_exp_phase == 1) return;
     const int d_rows = (!g_old_kernels && L.n_ff == 640) ? (kDown40Type(L.d_type) ? 32 : (L.d_type == 42 ? 16 : 8)) : 8;
+    const bool ov = t_overlap && !v1 && !g_old_kernels && sm8x_device();
     const dim3 gd((unsigned) ((L.n_embd + d_rows - 1) / d_rows), (unsigned) gy);
     // The streamed NVFP4 down kernel uses a different reduction order. Mixed experts keep the per-entry order.
     if (sm90 && !v1 && !g_old_kernels && L.d_type == GGML_TYPE_NVFP4 && L.gu_type == L.d_type &&
@@ -592,7 +599,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
     } else if (sm90 && !v1 && !g_old_kernels && L.d_type == 46 && cap_groups <= kNvMaxGroups && L.n_ff == 1152 && L.n_embd % 16 == 0) {
         down_stream<46>(cap_entries, s, chain, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);   // every row count: its bits
     } else switch (L.d_type) {
-#define DOWN_CASE(T) case T: launch_down<T>(gd, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out, chain, mxfp4_cpasync); break;
+#define DOWN_CASE(T) case T: launch_down<T>(gd, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out, chain, mxfp4_cpasync, ov); break;
         D_FMTS(DOWN_CASE)
 #undef DOWN_CASE
         default: basalt::log::error("basalt", "native_expert_grouped: down type %d", L.d_type); std::exit(1);
