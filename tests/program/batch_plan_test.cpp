@@ -215,6 +215,11 @@ void prompt_yield() {
                                [&] { ++windows; return true; }) && windows == 0 && commands.size() == 2,
           "pending control commands retain their place before extra first windows");
 
+    using basalt::program::serve::restore_positions;
+    check(restore_positions(182758, 30720, false, true) == 30720, "a prompt that leaves a longer conversation brings back its start");
+    check(restore_positions(182758, 30720, false, false) == 182758, "a model that restores no start brings it back whole");
+    check(restore_positions(30720, 30720, true, true) == 30720, "a conversation that goes on from its end comes back whole");
+
     using basalt::program::serve::prompt_turn_windows;
     struct Turn { bool active; bool swapped; int64_t produced; int64_t turn0; };
     std::vector<Turn> turns = {{true, false, 1000, 990}, {true, true, 5, 5}, {false, false, 0, 0}};

@@ -175,7 +175,7 @@ model::Result Session::save_cells(std::vector<core::ConversationKv>& kv, int64_t
 
 model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) {
     if (positions < 0 || positions > m_.context()) return {model::Status::Error, "mistral5: positions past the context"};
-    if (kv.size() != 1 || kv[0].format != kCellFormat || kv[0].cells != positions || kv[0].head_dim != cs_ ||
+    if (kv.size() != 1 || kv[0].format != kCellFormat || kv[0].cells < positions || kv[0].head_dim != cs_ ||
         kv[0].k.size() < (size_t) positions * (size_t) cs_)
         return {model::Status::Error, "mistral5: a parked conversation has other cells"};
     if (model::Result r = ensured(std::max<int64_t>(positions, 1)); !r.ok()) return r;

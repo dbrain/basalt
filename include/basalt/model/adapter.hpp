@@ -444,6 +444,9 @@ public:
         return save_cells(kv, positions);
     }
     virtual Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) { (void) kv; (void) positions; return {Status::NotImplemented, "this model keeps no cells"}; }
+    /// Whether restore_cells takes the first `positions` of a longer saved conversation: a request that leaves one at a
+    /// checkpoint then needs room for the part it continues alone.
+    virtual bool restores_start() const { return false; }
     /// The positional state below `positions` copied device to device from `from`, another session of this model whose
     /// cells below `positions` hold the conversation to continue; copies_cells() says whether the model does.
     virtual bool copies_cells() const { return false; }

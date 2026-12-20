@@ -254,6 +254,8 @@ protected:
     virtual Flow slot_bind() { return Flow::proceed; }
     virtual void validate_incoming() {}
     virtual Flow make_room() { return Flow::proceed; }
+    /// How many of the incoming image's positions restore_image brings back.
+    virtual int64_t incoming_positions() const { return (int64_t) incoming->live.ids.size(); }
     virtual Flow restore_image() { return Flow::proceed; }
     /// Whether a conversation on disk is read with its K/V left in its files, for restore_image to copy into the
     /// session from there (incoming_kv); asked with whether RAM admits its whole image.

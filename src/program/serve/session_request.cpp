@@ -203,7 +203,7 @@ Flow SessionRequest::decode() {
 }
 
 Flow SessionRequest::make_room() {
-    const int64_t kv_need = std::max<int64_t>(n, incoming ? (int64_t) incoming->live.ids.size() : 0);
+    const int64_t kv_need = std::max<int64_t>(n, incoming ? incoming_positions() : 0);
     runtime_.park_keep = slot_source;
     rt_.park_idle_for(rt_.active_slot(), kv_need);
     return Flow::proceed;
@@ -244,25 +244,38 @@ void SessionRequest::slot_init(BSlot& sl) {
     sl.sfx->sync_and_append(runtime_.live.data(), runtime_.live.size(), x, prepared);
 }
 
+int64_t SessionRequest::incoming_positions() const {
+    const int64_t stored = (int64_t) incoming->live.ids.size();
+    return incoming_kv ? stored : restore_positions(stored, in_tokens, in_live, rt_.session().restores_start());
+}
+
 Flow SessionRequest::restore_image() {
-    const int64_t positions = (int64_t) incoming->live.ids.size();
-    // Admission backed the prompt's positions, and the stored conversation can be longer (a prompt that leaves it midway):
-    // idle conversations give the pool the rest, as they do for a read.
+    const int64_t positions = incoming_positions();
+    const bool start = positions < (int64_t) incoming->live.ids.size();   // the running state is its checkpoint's, mounted after
+    // Admission backed the prompt's positions, and a model that restores whole conversations alone can need more (a prompt
+    // that leaves one midway): idle conversations give the pool the rest, as they do for a read.
     const int b = rt_.active_slot();
     const basalt::model::Result back = rt_.pool_back(b, positions, b != 0);
     // a conversation stored by a build whose running state had another layout is read again, not mounted
-    bool sized = back.ok() && incoming->live.state_a.size() == rt_.running_bytes_at(positions);
+    // (a checkpoint past the start is not asked about: that would back its positions)
+    bool sized = back.ok() && (start || incoming->live.state_a.size() == rt_.running_bytes_at(positions));
     for (const ConvCheckpoint& c : incoming->checkpoints)
-        sized = sized && c.state_a.size() == rt_.running_bytes_at((int64_t) c.ids.size());
+        if (!start || (int64_t) c.ids.size() <= positions)
+            sized = sized && c.state_a.size() == rt_.running_bytes_at((int64_t) c.ids.size());
     basalt::model::Result r = !back.ok() ? back
                               : !sized ? basalt::model::Result{basalt::model::Status::Error, "its running state has another size"}
                               : incoming_kv ? rt_.session().restore_cells_read(incoming->kv, *incoming_kv, positions)
                                             : rt_.session().restore_cells(incoming->kv, positions);
-    if (r.ok()) r = rt_.restore_running_from(incoming->live.state_a, positions);
+    if (r.ok() && !start) r = rt_.restore_running_from(incoming->live.state_a, positions);
     if (r.ok()) r = rt_.session().set_history(incoming->live.ids.data(), positions);
     rt_.conversations->limit_reuse(0);   // a restore replaced this session's former positional state
     if (!r.ok()) {
         basalt::log::warn("basalt serve", "conversation cache: restoring a parked conversation failed (%s); reading the prompt from the start", r.message.c_str());
+        // no room for it now says nothing against it: another conversation's image stays parked for its own next turn
+        if (incoming_lent && !back.ok()) {
+            if (incoming->from_slot) runtime_.conversations->put_slot(std::move(*incoming), runtime_.bs.size());
+            else (void) runtime_.conversations->put(std::move(*incoming));
+        }
         drop_incoming();
         runtime_.live.clear();
         runtime_.live_imgs.clear();

@@ -40,6 +40,13 @@ bool prompt_first_windows(Slots& slots, Halted halted, Ready ready, Next next) {
     return true;
 }
 
+/// The positions of a stored conversation of `stored` tokens a request brings back, when the prompt goes on from its
+/// first `matched`: those alone when the prompt leaves it at a checkpoint (not its `live` end) and the model restores a
+/// start, since admission backed no more than the prompt.
+inline int64_t restore_positions(int64_t stored, int64_t matched, bool live, bool restores_start) {
+    return restores_start && !live && matched > 0 && matched < stored ? matched : stored;
+}
+
 /// A longer request waits to preempt the running slots: each has a turn of `tokens` since it was admitted or came back,
 /// or the replies would make a few tokens between two swaps. `expired` bounds the wait.
 template <class Slots, class Expired, class Ready, class Next>

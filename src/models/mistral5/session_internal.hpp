@@ -158,6 +158,7 @@ public:
     size_t cells_bytes(int64_t positions) const override { return (size_t) positions * (size_t) cs_; }
     model::Result save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) override;
     model::Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) override;
+    bool restores_start() const override { return true; }   // a position's cells lie side by side: the first ones are a start
     int batch_rows() const override { return m_.batch_rows(); }
 
     // session_mtp.cpp

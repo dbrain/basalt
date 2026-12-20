@@ -480,7 +480,9 @@ Flow Request::restore() {
     runtime_.park_keep = -1;
     // already set when a disk tier was read: that read is part of what the restore's time covers
     if (restore_t0.time_since_epoch().count() == 0) restore_t0 = Clock::now();
+    int64_t restored = 0;   // the positions the session holds of the image: all, or its start up to the checkpoint
     if (incoming) {
+        restored = incoming_positions();
         if (const Flow flow = restore_image(); flow != Flow::proceed) return flow;
     }
     if (incoming && incoming_lent) {
@@ -515,6 +517,10 @@ Flow Request::restore() {
                 runtime_.park_recycle_limit(runtime_.park_prefault_segments((int64_t) runtime_.live.size())));
     }
     if (incoming) {
+        if (restored < (int64_t) runtime_.live.size()) {
+            runtime_.live.resize((size_t) restored);
+            runtime_.live_imgs = runtime_.imgs_below(runtime_.live_imgs, restored);
+        }
         drop_incoming();   // its running state and checkpoints are in the session now
         const double restore_ms = std::chrono::duration<double, std::milli>(Clock::now() - restore_t0).count();
         basalt::log::info("basalt serve", "conversation cache: restored %lld tokens (%s) in %.1f ms; parked=%zu bytes=%zu",
