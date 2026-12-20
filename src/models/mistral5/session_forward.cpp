@@ -271,8 +271,8 @@ void Session::moe_finish(Work& w, const MoeWeights& mw, int rows, bool ring, flo
 }
 
 // A window's routed experts: the router, the latent projection and what leaves the card (the doorbell), then the card's own
-// experts from the tier's table. Those off the card are rung through the doorbell (merged by moe_finish); without `ring` (the
-// drafter's: a draft only has to be likely, and the window verifies it) those in RAM add nothing and a second card's still come
+// experts from the tier's table. Those off the card are rung through the doorbell (merged by moe_finish); without `ring` (a
+// draft_batch's: a draft only has to be likely, and the window verifies it) those in RAM add nothing and a second card's still come
 // (its doorbell visit costs no CPU pool).
 const int32_t* Session::moe_route(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring) {
     const int E = g_.n_embd, LT = g_.n_latent, k = g_.n_used;

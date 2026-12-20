@@ -32,7 +32,7 @@ void DownColumns::make(const Pack& pack, const core::ExpertTier& tier, int fd, i
     const size_t one = cpu::mxfp4_columns_bytes(H, F);
     const uint64_t room = platform::ram_budget(nullptr, /*pinned=*/false);
     const uint64_t budget = std::min<uint64_t>(room, gib < 0 ? room / 2 : (uint64_t) gib << 30);
-    const int layers = g.n_moe;   // the drafter's experts run on the cards only
+    const int layers = g.n_moe;   // the drafter's stay by row: the CPU runs few of them
     const int n = (int) std::min<uint64_t>(budget / one / layers, (uint64_t) g.n_expert);
     if (n == 0) return;
     const auto t0 = std::chrono::steady_clock::now();

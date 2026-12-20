@@ -31,7 +31,7 @@ constexpr std::chrono::milliseconds kSpin{20}, kNap{1};
 
 struct TierExperts::Impl {
     core::ExpertTier* tier = nullptr;
-    int n_layers = 0, n_expert = 0, k = 0, width = 0, learn_layers = 0;
+    int n_layers = 0, n_expert = 0, k = 0, width = 0, main_layers = 0, learn_layers = 0;
     int rows_cap = 0, pairs = 0;         // a window's rows and (row, slot) pairs at most: the model's batch rows
     bool off = false;
     // placement, written between windows: the device tables and their pinned staging; the host's view of each expert
@@ -291,9 +291,11 @@ struct TierExperts::Impl {
             err = std::string("choice log fence: ") + cudaGetErrorString(ce);
             return false;
         }
-        const int n = log_rows * k;
         tier->begin_token(log_rows);
-        for (int l = 0; l < learn_layers; ++l) {   // the MTP block's experts move with the main layers' only
+        static constexpr uint8_t kOneKept[1] = {1};
+        for (int l = 0; l < learn_layers; ++l) {
+            const int l_rows = l < main_layers ? log_rows : 1;
+            const int n = l_rows * k;
             const int32_t* ids = h_log + (size_t) l * pairs;
             int nu = 0;
             for (int i = 0; i < n; ++i) {
@@ -308,7 +310,7 @@ struct TierExperts::Impl {
             core::ExpertTier::Lookup lk;
             if (!tier->lookup(l, uniq.data(), nu, lk, err)) return false;
             tier->promote(l, lk);
-            tier->stamp_rows(l, ids, log_rows, k, row_kept.data(), uniq.data(), nu, before.data());
+            tier->stamp_rows(l, ids, l_rows, k, l < main_layers ? row_kept.data() : kOneKept, uniq.data(), nu, before.data());
         }
         log_rows = 0;
         return true;
@@ -370,7 +372,8 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
     }
     // RAM promotions can wait for several merges, saving external event nodes in the graph.
     // Keep the peer refill and doorbell order unchanged, with a release at every layer.
-    p.learn_layers = g.n_moe;
+    p.main_layers = g.n_moe;
+    p.learn_layers = p.n_layers;
     p.layers_per_event = tier.peers().empty() ? 4 : 1;
     p.done_ev.assign((size_t) ((p.learn_layers + p.layers_per_event - 1) / p.layers_per_event), nullptr);
     for (cudaEvent_t& e : p.done_ev)
@@ -379,6 +382,7 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
             return nullptr;
         }
     std::memset(p.h_tab, 0, 2 * tab_n * sizeof(unsigned long long));
+    cudaMemset(p.d_log, 0xff, (size_t) p.n_layers * p.pairs * sizeof(int32_t));
     *p.bell = MoeBell{};
     tier.settle();
     if (!tier.peers().empty()) {
@@ -451,7 +455,8 @@ void TierExperts::merge(int l, int rows, float* out, cudaStream_t stream, const 
     Impl& p = *impl_;
     moe_merge(choices(l), rows, p.k, tab(l), p.out_dev, out, p.width, p.bell_dev, p.seq, stream, warm, warm_bytes,
               p.direct_on && l < p.pd->layers() ? p.pd->link(l) : PeerLink{});
-    if ((l + 1) % p.layers_per_event && l + 1 < p.learn_layers) return;
+    // the last main layer ends its group too: the drafter's layer after it merges in the drafter's chain, not in this window
+    if ((l + 1) % p.layers_per_event && l + 1 != p.main_layers && l + 1 < p.learn_layers) return;
     cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
     cudaStreamIsCapturing(stream, &cs);   // a captured window records the event as its own node
     const cudaEvent_t done = p.done_ev[(size_t) (l / p.layers_per_event)];
