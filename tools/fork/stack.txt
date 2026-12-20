@@ -2,7 +2,7 @@
 # commit in main ("stack: upstream #N (commit): why"). tools/fork/stack.sh says which upstream has merged since and which
 # moved, and merges a line that is new. Once upstream has one (or something better): git revert -m 1 its merge commit, or
 # let the merge of upstream main resolve to theirs, and drop the line.
-3271 7bfa29caf peer experts: the rare "planned for the peer but is not resident" stop
+3271 0045ad26c peer experts: the rare "planned for the peer but is not resident" stop
 3245 ece459351 prompt: a peer card's experts run on the peer
 3099 cf47674de BF16 projections reuse activations across rows
 3233 c00ecca49 a large --max-context no longer costs expert copies up front
