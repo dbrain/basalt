@@ -11,3 +11,4 @@
 3465 033c1496b mistral5: copies between the two cards are checked before the direct exchange uses them
 3405 6027125ce mistral5: the solo drafter's experts in RAM run on the CPU, and the tier learns them (not its --suffix-draft change)
 3431 5a863deba mistral5: a batched draft step runs the routed experts beside its mixer, and the slots' MTP rows go in one call
+3397 d716a5c58 MXFP4 gate/up experts: a warp's second row pair loads while the first is multiplied (runs in place of #3239's gate/up kernel)

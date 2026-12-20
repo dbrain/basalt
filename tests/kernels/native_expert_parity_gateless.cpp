@@ -129,13 +129,14 @@ int check_gateless(cudaStream_t s) {
         cudaMalloc(&dblob, blob.size());
         cudaMalloc(&dx, x.size() * 4);
         cudaMalloc(&dxq, (size_t) NT * GH / 32 * 36);
-        cudaMalloc(&dscr, basalt::kernels::native_expert_scratch_bytes(group, GF));
-        cudaMalloc((void**) &dout, (size_t) group * GH * 4);
+        constexpr int cap = 16;   // covers both group (8) and the 1..13-entry overlap comparison below
+        cudaMalloc(&dscr, basalt::kernels::native_expert_scratch_bytes(cap, GF));
+        cudaMalloc((void**) &dout, (size_t) cap * GH * 4);
         cudaMalloc((void**) &dptr, 8);
         cudaMalloc((void**) &dstart, 8);
         cudaMalloc((void**) &dn, 4);
-        cudaMalloc((void**) &ddst, group * 4);
-        cudaMalloc((void**) &dtok, group * 4);
+        cudaMalloc((void**) &ddst, cap * 4);
+        cudaMalloc((void**) &dtok, cap * 4);
         cudaMemcpy(dblob, blob.data(), blob.size(), cudaMemcpyHostToDevice);
         cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
         const unsigned long long p = (unsigned long long) dblob;
@@ -196,6 +197,36 @@ int check_gateless(cudaStream_t s) {
         std::printf("gateless mxfp4 gpu: rel %.2e vs float, %.2e vs the CPU; a token alone: %s\n", r, rel(got_g, got_c),
                     same ? "bitwise equal" : "MISMATCH");
         if (r > 2e-2 || !same || cudaGetLastError() != cudaSuccess) ++failures;
+        // the gate/up kernel that overlaps a warp's two row pairs against the one it replaced: the same bits at every entry count (one entry,
+        // up to four and more each have their own sums), and each entry the CPU tier's row to rounding
+        {
+            bool eq = true;
+            double worst = 0, worst_abs = 0;
+            std::vector<float> on((size_t) 16 * GH), off((size_t) 16 * GH);
+            for (int n = 1; n <= 13; ++n) {
+                int32_t ent[16], iden[16];
+                const int32_t st2[2] = {0, n};
+                for (int k = 0; k < 16; ++k) iden[k] = k, ent[k] = k % NT;
+                cudaMemcpy(dstart, st2, 8, cudaMemcpyHostToDevice);
+                cudaMemcpy(ddst, iden, 16 * 4, cudaMemcpyHostToDevice);
+                cudaMemcpy(dtok, ent, 16 * 4, cudaMemcpyHostToDevice);
+                for (const bool overlap : {true, false}) {
+                    const bool prev = basalt::kernels::native_grouped_set_gu_overlap(overlap);
+                    basalt::kernels::native_expert_grouped(L, dptr, dstart, dn, ddst, dtok, 1, n, dxq, dscr, dout, s);
+                    cudaStreamSynchronize(s);
+                    basalt::kernels::native_grouped_set_gu_overlap(prev);
+                    cudaMemcpy((overlap ? on : off).data(), dout, (size_t) n * GH * 4, cudaMemcpyDeviceToHost);
+                }
+                eq = eq && std::memcmp(on.data(), off.data(), (size_t) n * GH * 4) == 0;
+                std::vector<float> got(on.begin(), on.begin() + (size_t) n * GH), want((size_t) n * GH);
+                for (int k = 0; k < n; ++k) std::copy_n(got_c.begin() + (size_t) ent[k] * GH, GH, want.begin() + (size_t) k * GH);
+                worst = std::max(worst, rel(got, want));
+                for (size_t i = 0; i < got.size(); ++i) worst_abs = std::max(worst_abs, (double) std::fabs(got[i] - want[i]));
+            }
+            std::printf("gateless mxfp4 gpu: the overlapping gate/up kernel vs the one it replaced at 1..13 entries: %s; worst vs the CPU: %.2e relative, %.2e absolute\n",
+                        eq ? "bitwise equal" : "MISMATCH", worst, worst_abs);
+            if (!eq || worst > 2e-2 || cudaGetLastError() != cudaSuccess) ++failures;
+        }
         // microbench: one window token through the expert
         const int32_t single[2] = {0, 1};
         cudaMemcpy(dstart, single, sizeof(single), cudaMemcpyHostToDevice);
