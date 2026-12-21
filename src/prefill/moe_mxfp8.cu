@@ -7,6 +7,7 @@
 #include <cuda_runtime.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 
 #include "basalt/log.hpp"
@@ -19,6 +20,7 @@ constexpr int kBlockTiles = 2;
 constexpr int kBT = kBlockTiles * kTileTokens;   // 128 tokens per CTA
 constexpr int kBR = 128;                         // 128 weight rows per CTA (64 gate + 64 up for SWIGLU)
 constexpr int kBK = 128;                         // 128 K per stage (= 1 block_mxfp8 = 4 x k32 MMA)
+constexpr int kGroupTiles = 4;                 // the plain grid's row tiles a wave shares (gemm_kernel)
 constexpr int kThreads = 256;                    // 8 warps: 2 (tokens) x 4 (weight rows)
 constexpr int kNS = 2;                           // double-buffered cp.async stages
 constexpr int kBlockBytes = 132;                 // sizeof(block_mxfp8): 4 UE8M0 + 128 E4M3
@@ -258,6 +260,7 @@ struct GemmArgs {
     uint8_t* mx_codes;   // the plain product's squared-ReLU rows as MXFP8 planes (codes, then scales), in place of dst
     uint8_t* mx_scales;
     float relu2_cap;
+    float relu2_inv;   // 1 / relu2_cap when that is exact (a power of two), else 0: a product in place of the divide
 };
 
 template <bool SWIGLU>
@@ -326,7 +329,21 @@ __global__ __launch_bounds__(kThreads, W4 ? 2 : 1) void gemm_kernel(const GemmAr
     // W4 tasks are one 1D grid in expert-major order, row tile outer and token block inner: each row tile's
     // weight slice stays hot across an expert's token blocks.
     const int rt = a.row_tiles;
-    const int key = W4 ? (int) blockIdx.x : (int) blockIdx.y;
+    // The plain grid goes out in groups of kGroupTiles row tiles, token blocks outer within a group: a wave of CTAs shares a
+    // few weight tiles (L2) in place of every token block streaming all of a weight wider than L2 from DRAM. Each output
+    // tile is still one CTA's, in the same K order.
+    int key, rb_sw = 0;
+    if constexpr (W4) {
+        key = (int) blockIdx.x;
+    } else {
+        const int nb = (int) gridDim.y;
+        const int lin = (int) blockIdx.y * (int) gridDim.x + (int) blockIdx.x;
+        const int grp = lin / (kGroupTiles * nb);
+        const int gsize = min(kGroupTiles, rt - grp * kGroupTiles);
+        const int w = lin - grp * kGroupTiles * nb;
+        rb_sw = grp * kGroupTiles + w % gsize;
+        key = w / gsize;
+    }
     if (key >= (W4 ? a.blk_off[a.n] * rt : a.blk_off[a.n])) return;
     int lo = 0, hi = a.n;
     while (hi - lo > 1) {
@@ -342,7 +359,7 @@ __global__ __launch_bounds__(kThreads, W4 ? 2 : 1) void gemm_kernel(const GemmAr
         tp = local - rb * nb;
     } else {
         tp = key - a.blk_off[j];
-        rb = (int) blockIdx.x;
+        rb = rb_sw;
     }
     const int cnt = a.bounds[j + 1] - a.bounds[j];
     const int first = tp * BT;
@@ -580,7 +597,7 @@ __global__ __launch_bounds__(kThreads, W4 ? 2 : 1) void gemm_kernel(const GemmAr
         // A warp's 32 columns of a row are one MXFP8 block, spread over the 4 lanes of its group (8 values each):
         // the block's amax over those lanes, then each lane's codes, and lane 0 of the group the scale (the same
         // codes and scale as relu2 followed by quantize_tokens).
-        const float cap = a.relu2_cap;
+        const float cap = a.relu2_cap, inv = a.relu2_inv;
         const int64_t F = (int64_t) a.row_tiles * kBR;
         const int blk = rb * (kBR / 32) + warp_n;
 #pragma unroll
@@ -599,7 +616,7 @@ __global__ __launch_bounds__(kThreads, W4 ? 2 : 1) void gemm_kernel(const GemmAr
                 for (int r = 0; r < 4; ++r)
 #pragma unroll
                     for (int e = 0; e < 2; ++e) {
-                        const float c = fmaxf(cap * tanhf(acc[mt][r][2 * h + e] / cap), 0.0f);
+                        const float c = fmaxf(cap * tanhf(inv != 0.0f ? acc[mt][r][2 * h + e] * inv : acc[mt][r][2 * h + e] / cap), 0.0f);
                         v[2 * r + e] = c * c;
                         amax = fmaxf(amax, v[2 * r + e]);
                     }
@@ -832,6 +849,11 @@ void run(const Product& p, void* stream) {
         a.mx_codes = static_cast<uint8_t*>(p.relu2_act);
         a.mx_scales = a.mx_codes + scale_off(p.relu2_rows, p.w_rows);
         a.relu2_cap = p.relu2_cap;
+        {   // x * (1 / cap) rounds as x / cap exactly when cap is a power of two
+            int ex = 0;
+            const float m = std::frexp(p.relu2_cap, &ex);
+            a.relu2_inv = p.relu2_cap > 0.0f && m == 0.5f ? 1.0f / p.relu2_cap : 0.0f;
+        }
     }
     const dim3 grid((unsigned) (p.w_rows / kBR), (unsigned) p.blocks);
     cudaStream_t s = (cudaStream_t) stream;
