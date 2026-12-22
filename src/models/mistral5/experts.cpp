@@ -344,7 +344,8 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
     p.width = g.n_latent;
     p.rows_cap = rows_cap;
     p.pairs = rows_cap * g.n_used;
-    p.learn_layers = g.n_moe;
+    p.main_layers = g.n_moe;
+    p.learn_layers = p.n_layers;   // the drafter's too; before the choice log is sized by it
     p.quant.assign((size_t) rows_cap, 0);
     p.row_kept.assign((size_t) rows_cap, 0);
     p.before.assign((size_t) p.pairs, 0);
@@ -381,8 +382,6 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
     }
     // RAM promotions can wait for several merges, saving external event nodes in the graph.
     // Keep the peer refill and doorbell order unchanged, with a release at every layer.
-    p.main_layers = g.n_moe;
-    p.learn_layers = p.n_layers;
     p.layers_per_event = tier.peers().empty() ? 4 : 1;
     p.done_ev.assign((size_t) ((p.learn_layers + p.layers_per_event - 1) / p.layers_per_event), nullptr);
     for (cudaEvent_t& e : p.done_ev)
@@ -391,7 +390,7 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
             return nullptr;
         }
     std::memset(p.h_tab, 0, 2 * tab_n * sizeof(unsigned long long));
-    cudaMemset(p.d_log, 0xff, (size_t) p.n_layers * p.pairs * sizeof(int32_t));
+    cudaMemset(p.d_log, 0xff, p.log_bytes(rows_cap));
     *p.bell = MoeBell{};
     tier.settle();
     if (!tier.peers().empty()) {
