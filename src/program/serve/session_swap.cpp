@@ -37,7 +37,8 @@ bool SessionRuntime::swap_out(int b) {
 // A request that no single running slot's end can make room for (its pool's free room plus that slot's backing) takes
 // its room from the newest running slots (preempted: they resume, oldest first, once the pool backs them); a request
 // whose room a running slot's end will cover waits for that end. Models without a pool-fit check fall back to comparing
-// against the longest running conversation. `refused` is the pool's refusal of the request: returned as it is when no
+// against the longest running conversation. A request longer than every running slot does not wait: they had their turn
+// (admit_room). `refused` is the pool's refusal of the request: returned as it is when no
 // slot is preempted, so the request ends with the pool's own reason.
 basalt::model::Result SessionRuntime::preempt_for(int b, int64_t positions, basalt::model::Result refused) {
     std::vector<RunningSlotCandidate> running;
@@ -47,7 +48,7 @@ basalt::model::Result SessionRuntime::preempt_for(int b, int64_t positions, basa
                                sessions_[(size_t) b]->kv_fits_after(positions, *sessions_[(size_t) i])});
         }
     basalt::model::Result r = std::move(refused);
-    const std::vector<int> order = preempt_order(positions, running);
+    const std::vector<int> order = preempt_order(positions, running, /*turns=*/true);
     if (order.empty()) return r;
     for (const int y : order) {
         if (!swap_out(y)) continue;

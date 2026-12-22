@@ -19,7 +19,10 @@ struct RunningSlotCandidate {
 /// should wait for a running slot's end. When any candidate reports a pool-budget fit (`fits_after >= 0`), the request
 /// waits iff at least one running slot's end makes room (`fits_after > 0`). Otherwise (models without a counted pool or
 /// non-pool refusals) it falls back to waiting while `positions <= longest`.
-inline std::vector<int> preempt_order(int64_t positions, const std::vector<RunningSlotCandidate>& running) {
+/// `turns`: the running slots get a turn before they are preempted (SessionRequest::admit_room), so a request longer than
+/// every one of them does not wait for an end, whatever that end would free: two long chats that do not fit together share
+/// the pool in turns, and neither waits out the other's whole reply.
+inline std::vector<int> preempt_order(int64_t positions, const std::vector<RunningSlotCandidate>& running, bool turns = false) {
     if (running.empty()) return {};
     int64_t longest = 0;
     bool any_checked = false, any_fits = false;
@@ -30,7 +33,7 @@ inline std::vector<int> preempt_order(int64_t positions, const std::vector<Runni
             if (c.fits_after > 0) any_fits = true;
         }
     }
-    if (any_checked ? any_fits : positions <= longest) return {};
+    if (!(turns && positions > longest) && (any_checked ? any_fits : positions <= longest)) return {};
     std::vector<size_t> idx(running.size());
     for (size_t i = 0; i < idx.size(); ++i) idx[i] = i;
     std::stable_sort(idx.begin(), idx.end(), [&](size_t a, size_t b) { return running[a].started_at > running[b].started_at; });

@@ -94,6 +94,14 @@ void test_mixed_known_and_unknown() {
     CHECK(preempt_order(90000, mixed_short) == want);
 }
 
+void test_turns_do_not_wait_for_an_end() {
+    // two long chats that do not fit together: the running one's end would make room, yet it gives way after its turn
+    const std::vector<RunningSlotCandidate> running = {{0, 152170, 100, 1}};
+    CHECK(preempt_order(181643, running).empty());
+    CHECK(preempt_order(181643, running, true) == std::vector<int>{0});
+    CHECK(preempt_order(151931, running, true).empty());   // the shorter one waits: they do not take the pool from each other
+}
+
 }  // namespace
 
 int main() {
@@ -104,6 +112,7 @@ int main() {
     test_preempts_even_if_shorter_when_pool_fit_says_no();
     test_fallback_when_unknown();
     test_mixed_known_and_unknown();
+    test_turns_do_not_wait_for_an_end();
     if (g_fail) return 1;
     std::printf("preempt_policy_test: ok\n");
     return 0;
