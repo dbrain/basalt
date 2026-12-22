@@ -1,6 +1,8 @@
 // tests/program/slot_meets_test.cpp - Runtime::slot_meets and SlotMeet::turn (CPU only):
 // a text prompt that keeps the latest kTurnEnd checkpoint below what a slot holds marks :turn;
-// media prompts, full matches, root-only matches and checkpoints past the match do not.
+// media prompts, full matches, root-only matches and checkpoints past the match do not.  A stride counts only
+// where no other slot can take it.
+#include "prompt_parts.hpp"
 #include "state.hpp"
 
 #include <cstdio>
@@ -108,6 +110,85 @@ void test_slot_meets_turn() {
     CHECK(mf[0].match == 6 && mf[0].held == 6 && !mf[0].turn);
 }
 
+// Another version of a long message parts from the held one past a stride.  Where another slot can take the start, the
+// slot covers none of it, so the pick leaves the held version in place; else the slot itself goes on from the stride.
+void test_slot_meets_stride() {
+    basalt::program::CommonOptions opts{};
+    basalt::core::ModelFile model_file{};
+    std::string err_s{};
+    int64_t nv = 0;
+    std::optional<basalt::program::grammar::PackVocab> pv{};
+    TestRuntime rt(opts, model_file, err_s, nv, pv);
+    const auto hold = [](auto& sl) {
+        sl.cached = true;
+        sl.ids = {1, 2, 3, 4, 5, 6, 7};
+        sl.checks = {make_cp(ConvCheckpoint::kRoot, {1, 2}), make_cp(ConvCheckpoint::kPeriodic, {1, 2, 3, 4}),
+                     make_cp(ConvCheckpoint::kTurnEnd, {1, 2, 3, 4, 5, 6})};
+    };
+    const std::vector<int32_t> other{1, 2, 3, 4, 8, 9}, first{1, 2, 3, 4, 5, 6, 7, 8};
+    rt.bs.resize(2);
+    hold(rt.bs[0]);
+    auto m = rt.slot_meets(other, /*media=*/false);
+    CHECK(m[0].match == 2 && m[0].held == 7 && !m[0].turn);   // the shared system prompt only
+    CHECK(m[1].match == 0 && m[1].held == 0);
+    m = rt.slot_meets(first, /*media=*/false);
+    CHECK(m[0].match == 7);   // back to the first version: its own slot, whole
+
+    TestRuntime one(opts, model_file, err_s, nv, pv);
+    one.bs.resize(1);
+    hold(one.bs[0]);
+    m = one.slot_meets(other, /*media=*/false);
+    CHECK(m[0].match == 4 && !m[0].turn);
+}
+
+// The strides are what the pool gives up, a park sets aside and a yield moves, and nothing goes while a write reads the chains.
+void test_stride_room() {
+    basalt::program::CommonOptions opts{};
+    opts.prompt_cache = 2;
+    basalt::core::ModelFile model_file{};
+    std::string err_s{};
+    int64_t nv = 0;
+    std::optional<basalt::program::grammar::PackVocab> pv{};
+    TestRuntime rt(opts, model_file, err_s, nv, pv);
+    const auto state = [](ConvCheckpoint c) {
+        c.state_a.resize(100);
+        return c;
+    };
+    rt.bs.resize(1);
+    rt.check_pool = 2;
+    rt.check_bytes = 100;
+    rt.checks = {state(make_cp(ConvCheckpoint::kRoot, {1})), state(make_cp(ConvCheckpoint::kPeriodic, {1, 2})),
+                 state(make_cp(ConvCheckpoint::kPeriodic, {1, 2, 3})), state(make_cp(ConvCheckpoint::kTurnEnd, {1, 2, 3, 4}))};
+    std::vector<ConvCheckpoint> chain = rt.checks;
+    rt.checks_read = true;
+    rt.trim_check_pool();
+    CHECK(rt.checks.size() == 4);
+    rt.checks_read = false;
+    rt.trim_check_pool(/*strides_only=*/true);
+    CHECK(rt.checks.size() == 2 && rt.checks[0].ids.size() == 1 && rt.checks[1].ids.size() == 4);
+    rt.check_pool = 1;
+    rt.trim_check_pool(/*strides_only=*/true);
+    CHECK(rt.checks.size() == 2);   // a copy costs no root or turn end
+
+    using basalt::program::serve::share_chain;
+    using basalt::program::serve::StridesAside;
+    const auto lens = [](const std::vector<ConvCheckpoint>& v) {
+        std::vector<size_t> n;
+        for (const ConvCheckpoint& c : v) n.push_back(c.ids.size());
+        return n;
+    };
+    using L = std::vector<size_t>;
+    const uint8_t* stride = chain[1].state_a.data();
+    {
+        StridesAside<ConvCheckpoint> aside(chain);
+        CHECK(lens(chain) == L({1, 4}) && aside.bytes() >= 200);
+    }
+    CHECK(lens(chain) == L({1, 2, 3, 4}));   // a park without room for them costs the chain nothing
+    std::vector<ConvCheckpoint> slot = share_chain(chain);
+    CHECK(lens(slot) == L({1, 2, 3, 4}) && lens(chain) == L({1, 4}));
+    CHECK(slot[1].state_a.data() == stride);   // moved: a read that gives way holds no stride twice
+}
+
 }  // namespace
 
 /// A trim while write_beside reads the checkpoints where they lie waits until the write is over.
@@ -138,8 +219,43 @@ void test_trim_waits_for_read() {
     CHECK(rt.checks.size() == 2);
 }
 
+/// --prompt-cache-stride's checkpoints are ordinary ones: --prompt-cache counts them, past conv_cache::kStrides of them stay,
+/// they thin out before a turn's, a slot's copy leaves them where they are, and --prompt-cache-every's four are apart.
+void test_spaced_checkpoints() {
+    basalt::program::CommonOptions opts{};
+    opts.batch = 3;
+    opts.prompt_cache = 8;
+    opts.prompt_cache_stride = 8192;
+    basalt::core::ModelFile model_file{};
+    std::string err_s{};
+    int64_t nv = 0;
+    std::optional<basalt::program::grammar::PackVocab> pv{};
+    TestRuntime rt(opts, model_file, err_s, nv, pv);
+    rt.check_pool = 64;
+    const auto count = [&](ConvCheckpoint::Source s) {
+        return std::count_if(rt.checks.begin(), rt.checks.end(), [&](const ConvCheckpoint& c) { return c.source == s; });
+    };
+    const auto keep = [&](ConvCheckpoint::Source s, size_t n) { rt.keep_check(make_cp(s, std::vector<int32_t>(n, 1))); };
+    keep(ConvCheckpoint::kRoot, 10);
+    keep(ConvCheckpoint::kTurnEnd, 20);
+    for (size_t n = 100; n <= 600; n += 100) keep(ConvCheckpoint::kSpaced, n);
+    CHECK(rt.checks.size() == 8 && count(ConvCheckpoint::kSpaced) == 6);
+    for (size_t n = 700; n <= 900; n += 100) keep(ConvCheckpoint::kSpaced, n);
+    CHECK(rt.checks.size() == 8 && count(ConvCheckpoint::kSpaced) == 6);
+    CHECK(count(ConvCheckpoint::kTurnEnd) == 1 && count(ConvCheckpoint::kRoot) == 1);
+    CHECK(rt.checks.back().ids.size() == 900);
+    for (size_t n = 1000; n <= 1500; n += 100) keep(ConvCheckpoint::kPeriodic, n);
+    CHECK(count(ConvCheckpoint::kPeriodic) == 4 && count(ConvCheckpoint::kSpaced) == 6);
+    std::vector<ConvCheckpoint> slot = basalt::program::serve::share_chain(rt.checks);
+    CHECK(slot.size() == 12 && rt.checks.size() == 8);
+    CHECK(rt.touch_check(900, ConvCheckpoint::kTurnEnd) && count(ConvCheckpoint::kTurnEnd) == 2);
+}
+
 int main() {
     test_slot_meets_turn();
+    test_spaced_checkpoints();
+    test_slot_meets_stride();
+    test_stride_room();
     test_trim_waits_for_read();
     if (g_fail) return 1;
     std::printf("slot_meets_test: ok\n");

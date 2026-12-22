@@ -166,7 +166,7 @@ void SparsePrompt::experts(int l, const float* lat, const void* xq_lat, const in
     }
     if (n_card > 0) {
         ck(cudaMemcpyAsync(ids_card_, h_card_, (size_t) n * 4, cudaMemcpyHostToDevice, st), "the card's pairs");
-        expert_products(g, eb, up, dn, xq_lat, rows, ids_card_, rows, n_card, out, st, tier->sparse_down());
+        expert_products(g, eb, up, dn, xq_lat, rows, ids_card_, rows, n_card, out, st, tier->sparse_down(), tier->fmt(l).down_sectors);
     }
 
     // the first staging's worth of copies starts now; their products run in finish(), behind the mixer, which needs no copy
@@ -234,7 +234,8 @@ void SparsePrompt::copied_products(cudaStream_t st) {
         ck(cudaMemcpyAsync((void*) dn_, dn_h_.data(), (size_t) NE * 8, cudaMemcpyHostToDevice, st), "the table");
         ck(cudaMemcpyAsync(ids_stage_, h_stage_, (size_t) n * 4, cudaMemcpyHostToDevice, st), "the copied pairs");
         ck(cudaStreamWaitEvent(st, copied_, 0), "the copies");
-        expert_products(g, *eb_, up_, dn_, xq_lat_, n_rows_, ids_stage_, n_rows_, pairs, out_, st, m_.tier()->sparse_down());
+        expert_products(g, *eb_, up_, dn_, xq_lat_, n_rows_, ids_stage_, n_rows_, pairs, out_, st, m_.tier()->sparse_down(),
+                        m_.tier()->fmt(layer_).down_sectors);
         tot_stage_ += pairs;
     }
     n_copy_ = 0;

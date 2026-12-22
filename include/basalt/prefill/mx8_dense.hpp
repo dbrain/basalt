@@ -34,6 +34,10 @@ void dense(const DenseOut* outs, int n, int64_t cols, const void* act, int64_t t
 /// kDenseMaxOut outputs. The caller sends any other product elsewhere.
 bool dense_fits(int64_t cols, const DenseOut* outs, int n);
 
+/// BASALT_PREFILL_DENSE=run (a trial switch): a prompt that asks here sends its plain dense products to moe_mxfp8::run's
+/// own TMA kernel instead, for an A/B of the two. True: the kernels of this file run.
+bool dense_preferred();
+
 /// Whether a paired-layout MXFP8 weight's shape and alignment satisfy `dense_paired`: cols and rows multiples of 128,
 /// 16-byte-aligned weight.
 bool dense_paired_shape_fits(int64_t cols, int64_t rows, const void* w);

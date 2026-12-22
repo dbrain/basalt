@@ -43,7 +43,8 @@ bool PeerPrompt::init(std::string& err) {
     if (const char* env = std::getenv("BASALT_MISTRAL5_PEER_PREFILL"); env && env[0] == '0' && env[1] == '\0')
         return true;
     core::ExpertTier* tier = m_.tier();
-    if (!tier || tier->peers().empty() || tier->peer_homes() <= 0) return true;
+    // (one card a layer: with split homes a layer's experts are on several, and its prompt share stays host staging)
+    if (!tier || tier->peers().empty() || tier->peer_homes() <= 0 || tier->peer_split().on()) return true;
 
     const int main_dev = m_.device();
     if (cudaEventCreateWithFlags(&inputs_ready_, cudaEventDisableTiming) != cudaSuccess) {
@@ -289,7 +290,7 @@ const int32_t* PeerPrompt::launch(int l, const void* xq_lat, const int32_t* ids,
     uint8_t* h_out = host_bounce_ + out_off;
 
     // 1. Main GPU: split ids and DMA compact inputs (xq_lat + ids_peer + rw) to pinned host.
-    split_expert_ids(ids, is_peer_dev_ + (size_t) l * NE, rows * k, ids_local_, ids_peer_, main_st);
+    split_peer_ids(ids, is_peer_dev_ + (size_t) l * NE, ids_local_, ids_peer_, rows * k, main_st);
     cudaMemcpyAsync(h_xq, xq_lat, xq_b, cudaMemcpyDeviceToHost, main_st);
     cudaMemcpyAsync(h_id, ids_peer_, id_b, cudaMemcpyDeviceToHost, main_st);
     cudaMemcpyAsync(h_rw, rw, id_b, cudaMemcpyDeviceToHost, main_st);
@@ -316,8 +317,7 @@ const int32_t* PeerPrompt::launch(int l, const void* xq_lat, const int32_t* ids,
         }
         expert_products(g, c.eb, c.up_ptrs + (size_t) l * NE, c.dn_ptrs + (size_t) l * NE, xq_in, n,
                         c.ids + (size_t) r0 * k, n, (int64_t) n * k, c.ex_rows, c.st, m_.tier()->sparse_down());
-        latent_partial_sum(c.ex_rows, c.ids + (size_t) r0 * k, c.rw + (size_t) r0 * k, n, k, LT,
-                           c.partial + (size_t) r0 * LT, c.st);
+        latent_peer_sum(c.ex_rows, c.rw + (size_t) r0 * k, c.ids + (size_t) r0 * k, n, k, LT, c.partial + (size_t) r0 * LT, c.st);
     }
 
     cudaMemcpyAsync(h_out, c.partial, out_b, cudaMemcpyDeviceToHost, c.st);

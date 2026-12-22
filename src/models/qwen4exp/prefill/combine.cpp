@@ -38,7 +38,7 @@ bool Prefill::Run::Chunk::Experts::finish() {
             return false;
         }
     }
-    if (!(l == 0 && ple_on)) copy_ahead(l + 1);   // layer 1's upload of its PLE rows goes first
+    if (!(l == 0 && ple_on) && !copy_ahead(l + 1)) return false;   // layer 1's upload of its PLE rows goes first
     const bool d16 = fp4_fused_l && fp4::tma_fits((int) N, (int) FF);   // the TMA down product's BF16 slot rows
     if (m.tp_sync != nullptr) {
         // TP=2: this rank's half in FP32, combined by the layer's all-reduce as it sends (slice by slice when it slices)

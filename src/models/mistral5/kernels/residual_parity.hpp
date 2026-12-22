@@ -184,7 +184,7 @@ inline void test_residual(void (*expect)(bool, const char*)) {
         cudaFree(b_q);
     }
 
-    {   // split_expert_ids + latent_partial_sum + latent_combine_add against latent_combine's FP64 reference
+    {   // split_peer_ids + latent_peer_sum + latent_combine_add against latent_combine's FP64 reference
         const int K = 10, L = 768;
         auto e = rnd((size_t) R * K * L, -1, 1, 8), wr = rnd((size_t) R * K, 0, 1, 9), nm = rnd(L, 0.5f, 1.5f, 10);
         float *d_e = dev(e), *d_wr = dev(wr), *d_nm = dev(nm);
@@ -206,13 +206,13 @@ inline void test_residual(void (*expect)(bool, const char*)) {
         int32_t *d_ids = dev(h_ids), *d_loc = zeros<int32_t>(h_ids.size()), *d_pr = zeros<int32_t>(h_ids.size());
         uint8_t* d_mask = dev(h_mask);
         float *d_part = zeros<float>((size_t) R * L), *d_lca = zeros<float>((size_t) R * L);
-        split_expert_ids(d_ids, d_mask, (int) h_ids.size(), d_loc, d_pr, nullptr);
+        split_peer_ids(d_ids, d_mask, d_loc, d_pr, (int) h_ids.size(), nullptr);
         auto got_loc = host(d_loc, h_ids.size()), got_pr = host(d_pr, h_ids.size());
         for (size_t i = 0; i < h_ids.size(); ++i) {
             const bool is_p = h_mask[(size_t) h_ids[i]] != 0;
-            expect(got_loc[i] == (is_p ? -1 : h_ids[i]) && got_pr[i] == (is_p ? h_ids[i] : -1), "split_expert_ids");
+            expect(got_loc[i] == (is_p ? -1 : h_ids[i]) && got_pr[i] == (is_p ? h_ids[i] : -1), "split_peer_ids");
         }
-        latent_partial_sum(d_e, d_pr, d_wr, R, K, L, d_part, nullptr);
+        latent_peer_sum(d_e, d_wr, d_pr, R, K, L, d_part, nullptr);
         latent_combine_add(d_e, d_loc, d_wr, d_part, R, K, L, d_nm, eps, d_lca, nullptr);
         expect(rel_err(host(d_lca, lc.size()), lc, 1e-2) < 1e-4, "latent_combine_add");
         for (void* p : {(void*) d_e, (void*) d_wr, (void*) d_nm, (void*) d_ids, (void*) d_loc, (void*) d_pr, (void*) d_mask, (void*) d_part,

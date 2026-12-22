@@ -171,7 +171,8 @@ class EffortTiers(unittest.TestCase):
             if not svc.dialect.caps["supports_reasoning_effort"]:
                 continue
             tiers = svc.supported_efforts()
-            self.assertEqual(tiers[-1], "none", name)
+            if name != "museglimmer":                                    # always thinks: no `none` level
+                self.assertEqual(tiers[-1], "none", name)
             levels = [t for t in tiers if t != "none"]
             self.assertEqual(len({rendered(svc, t) for t in levels}), len(levels), name)
             self.assertEqual([t for t in EFFORT_TIERS if t in tiers], levels, name)    # highest first
@@ -221,7 +222,7 @@ class EffortTiers(unittest.TestCase):
         self.assertEqual(qwen4.supported_efforts(), ["xhigh", "high", "low", "none"])   # medium runs as its high
         self.assertEqual(qwen4.default_effort(), "high")
         glimmer = tier_service(MuseGlimmer(), fixture("museglimmer_chat_template.jinja"))
-        self.assertEqual(glimmer.supported_efforts(), ["xhigh", "high", "medium", "low", "none"])
+        self.assertEqual(glimmer.supported_efforts(), ["xhigh", "high", "medium", "low"])
         self.assertEqual(glimmer.default_effort(), "xhigh")
         ernie = tier_service(Ernie55())
         self.assertEqual(ernie.supported_efforts(), ["high", "medium", "low", "none"])
@@ -242,6 +243,9 @@ class EffortTiers(unittest.TestCase):
                 self.assertEqual(svc.default_effort(), "low" if name != "hy4flash" else "high", name)   # Hy4's low is high
         for name, svc in dialect_services("none"):
             if svc.dialect.caps["supports_reasoning_effort"]:
+                if name == "museglimmer":                               # always thinks: `none` asks for `low`
+                    self.assertEqual(svc.default_effort(), "low")
+                    continue
                 self.assertEqual(svc.default_effort(), "none", name)
                 self.assertIn("none", svc.supported_efforts(), name)
 
