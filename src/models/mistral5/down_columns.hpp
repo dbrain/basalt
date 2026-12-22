@@ -14,7 +14,9 @@ namespace basalt::models::mistral5 {
 
 struct Pack;
 
-/// --expert-columns-gib N (-1: auto, half of the RAM still free; 0: none), set while the flags are read.
+/// --expert-columns-gib N, set while the flags are read. N > 0: the tier keeps the experts by row and this second copy is
+/// made. Else the tier keeps its one copy by column where it can (ExpertTier::sparse_down); where it cannot, -1 (auto)
+/// makes a second copy in half of the RAM still free and 0 makes none.
 int& down_columns_gib();
 
 class DownColumns {

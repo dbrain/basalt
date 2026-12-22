@@ -4,6 +4,7 @@
 
 #include "basalt/core/device.hpp"
 #include "basalt/core/loader.hpp"
+#include "basalt/core/on_device.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/mxfp4_avx512.hpp"
@@ -192,7 +193,7 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
 
 bool ExpertTier::attach(std::string& err) {
     if (!land_ram(err)) return false;
-    init_sparse_down();
+    if (!init_sparse_down(err)) return false;
     if (homes_.main == 0 && !seed_copies(0, /*base_shares=*/true)) {
         err = s_.name + ": failed to seed the VRAM expert tier";
         return false;
@@ -203,36 +204,81 @@ bool ExpertTier::attach(std::string& err) {
     return true;
 }
 
-// Permute every RAM expert's MXFP4 down matrix column-major once before seeding card copies so CPU, GPU decode, and
-// prompt staging share one layout with no per-transfer unpermute.
-void ExpertTier::init_sparse_down() {
+// Permute every expert's MXFP4 down matrix column-major once before seeding card copies so CPU, GPU decode, and prompt
+// staging share one layout with no per-transfer unpermute. A second card's homes have no RAM copy: each layer's go through
+// a pinned staging and back. After that a blob moves between RAM and the cards as it is. An error ends the start: some of
+// a second card's homes may be permuted and others not.
+bool ExpertTier::init_sparse_down(std::string& err) {
     namespace kc = kernels::cpu;
-    if (!s_.sparse_down || !(kc::cpu_avx512_ok() || kc::cpu_avx2_ok()) || n_layers_ <= 0) return;
-    if (homes_.file > 0 || homes_.main > 0 || !peers_.empty() || any_per_expert() || cover_ != n_expert_) return;
-    if (!kc::mxfp4_sparse_down_fits(s_.n_embd, s_.n_ff)) return;
+    if (!s_.sparse_down || !(kc::cpu_avx512_ok() || kc::cpu_avx2_ok()) || n_layers_ <= 0) return true;
+    const int n_peer = peers_.empty() ? 0 : homes_.peer;
+    if (homes_.file > 0 || homes_.main > 0 || any_per_expert() || cover_ + n_peer != n_expert_) return true;
+    if (!kc::mxfp4_sparse_down_fits(s_.n_embd, s_.n_ff)) return true;
     const size_t down_bytes = (size_t) s_.n_embd * (size_t) (s_.n_ff / 32) * 17u;
     for (int l = 0; l < n_layers_; ++l) {
         const kc::NativeFmt& f = fmt_[(size_t) l];
         if (f.relu2_cap <= 0.f || f.up_type != GGML_TYPE_MXFP4 || f.d_type != GGML_TYPE_MXFP4 || f.tail != 0 ||
             f.n_embd != s_.n_embd || f.n_ff != s_.n_ff || f.bytes != f.down_off + down_bytes ||
             s_.layers[(size_t) l].blob_bytes != f.bytes)
-            return;
+            return true;
     }
     const auto t0 = std::chrono::steady_clock::now();
     const int n_threads = std::clamp((int) std::thread::hardware_concurrency() / 2, 1, 16);
-    std::atomic<int> next{0};
-    std::vector<std::thread> workers;
-    for (int t = 0; t < n_threads; ++t)
-        workers.emplace_back([&] {
-            for (int l; (l = next.fetch_add(1, std::memory_order_relaxed)) < n_layers_;)
-                for (int e = 0; e < n_expert_; ++e)
-                    kc::mxfp4_permute_down_colmajor(ram_ptr(l, e) + fmt_[(size_t) l].down_off, s_.n_embd, s_.n_ff);
-        });
-    for (std::thread& w : workers) w.join();
+    const auto permute_all = [&](int n, const auto& down_of) {   // down_of(i): the i-th down matrix, null to skip it
+        std::atomic<int> next{0};
+        std::vector<std::thread> workers;
+        for (int t = 0; t < std::min(n_threads, n); ++t)
+            workers.emplace_back([&] {
+                for (int i; (i = next.fetch_add(1, std::memory_order_relaxed)) < n;)
+                    if (uint8_t* down = down_of(i)) kc::mxfp4_permute_down_colmajor(down, s_.n_embd, s_.n_ff);
+            });
+        for (std::thread& w : workers) w.join();
+    };
+    permute_all(n_layers_ * n_expert_, [&](int i) -> uint8_t* {
+        const int l = i / n_expert_, e = i % n_expert_;
+        return ram_idx_[(size_t) i] >= 0 ? ram_ptr(l, e) + fmt_[(size_t) l].down_off : nullptr;
+    });
+    if (n_peer > 0) {
+        uint8_t* stage = nullptr;
+        if (cudaHostAlloc((void**) &stage, (size_t) n_peer * down_bytes, cudaHostAllocPortable) != cudaSuccess) {
+            (void) cudaGetLastError();
+            err = s_.name + ": no pinned room to permute the second card's experts";
+            return false;
+        }
+        bool ok = true;
+        for (int l = 0; ok && l < n_layers_; ++l) {
+            core::PeerExperts* card = peer_for(l);
+            const int32_t* owner = peer_owner_.data() + (size_t) l * n_peer;
+            const auto copy = [&](bool in) {   // every home of the layer off the card, or back onto it
+                for (int s = 0; ok && s < n_peer; ++s) {
+                    if (owner[s] < 0) continue;
+                    const uint8_t* slot = card->slot_ptr(l, owner[s]);
+                    if (!slot) { ok = false; break; }
+                    uint8_t* dev = const_cast<uint8_t*>(slot) + fmt_[(size_t) l].down_off;
+                    uint8_t* host = stage + (size_t) s * down_bytes;
+                    ok = (in ? cudaMemcpyAsync(dev, host, down_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread)
+                             : cudaMemcpyAsync(host, dev, down_bytes, cudaMemcpyDeviceToHost, cudaStreamPerThread)) == cudaSuccess;
+                }
+                ok = cudaStreamSynchronize(cudaStreamPerThread) == cudaSuccess && ok;
+            };
+            core::OnDevice on(card->device());
+            copy(false);
+            if (!ok) break;
+            permute_all(n_peer, [&](int s) -> uint8_t* { return owner[s] >= 0 ? stage + (size_t) s * down_bytes : nullptr; });
+            copy(true);
+        }
+        cudaFreeHost(stage);
+        if (!ok) {
+            (void) cudaGetLastError();
+            err = s_.name + ": cannot permute the second card's experts";
+            return false;
+        }
+    }
     sparse_down_ = true;
     for (int l = 0; l < n_layers_; ++l) fmt_[(size_t) l].sparse_down = true;
-    basalt::log::info(s_.area.c_str(), "sparse column-major W_down: %d layers x %d experts permuted in %.2f s", n_layers_,
-                      n_expert_, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    basalt::log::info(s_.area.c_str(), "sparse column-major W_down: %d layers x %d experts permuted in %.2f s (%d a layer on a second card)",
+                      n_layers_, n_expert_, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), n_peer);
+    return true;
 }
 
 // Non-evicting flat byte-packed PCIe fetch scratch, allocated only from headroom left free AFTER base/ext VRAM slots

@@ -315,7 +315,7 @@ const int32_t* PeerPrompt::launch(int l, const void* xq_lat, const int32_t* ids,
             xq_in = c.xq_slice;
         }
         expert_products(g, c.eb, c.up_ptrs + (size_t) l * NE, c.dn_ptrs + (size_t) l * NE, xq_in, n,
-                        c.ids + (size_t) r0 * k, n, (int64_t) n * k, c.ex_rows, c.st);
+                        c.ids + (size_t) r0 * k, n, (int64_t) n * k, c.ex_rows, c.st, m_.tier()->sparse_down());
         latent_partial_sum(c.ex_rows, c.ids + (size_t) r0 * k, c.rw + (size_t) r0 * k, n, k, LT,
                            c.partial + (size_t) r0 * LT, c.st);
     }

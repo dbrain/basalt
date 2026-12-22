@@ -3,6 +3,7 @@
 // many as the rest of it holds and the others in RAM.
 #include "models/mistral5/model.hpp"
 
+#include "models/mistral5/down_columns.hpp"
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/prompt.hpp"
 #include "models/mistral5/session_internal.hpp"
@@ -567,7 +568,7 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
     }
     s.lend_segment = 128ull << 20;   // a long prompt borrows part of the copies (PromptPath::begin)
     if (layers == g.n_moe + 1) s.lend_last = g.n_moe;   // the drafter's
-    s.sparse_down = true;
+    s.sparse_down = down_columns_gib() <= 0;   // N > 0 asks for the rows with a second copy by column (down_columns.hpp)
     if (cudaHostAlloc((void**) &tier_rows_, (size_t) window_rows() * g.n_used * g.n_latent * sizeof(float),
                       cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
         cudaGetLastError();

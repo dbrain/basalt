@@ -178,8 +178,10 @@ cards that is about 550 MiB, 174 fewer experts on the peer. An explicit `--peer-
 - `--spec N`: the widest verify window (default 16, the most). The MTP drafter fills at most four rows of it (the anchor and
   three drafts); prompt lookup (`--suffix-draft`) and a grammar's forced tokens may fill the rest. Below 2 the drafter is off
   and not loaded.
-- `--expert-columns-gib N`: RAM for a second copy of the experts' down matrices, by column (default: up to half of the RAM
-  still free; about 23 GiB holds them all; 0: none). The squared ReLU leaves about one inner value in six nonzero, so the CPU
+- `--expert-columns-gib N`: RAM for a second copy of the experts' down matrices, by column (about 23 GiB holds them all). By
+  default none is made where the experts' one copy can itself be kept by column: every expert in RAM or on a second card, on
+  an AVX2 or AVX-512 CPU; elsewhere the default is up to half of the RAM still free, and 0 is none. N above 0 keeps the
+  experts by row and makes the second copy. The squared ReLU leaves about one inner value in six nonzero, so the CPU
   reads a sixth of a down matrix instead of all of it. Same bits. On a Ryzen 5600X with DDR4 the CPU's experts run 40% faster.
   With one slot on one card, greedy lookup can use up to 32 rows when the KV pages are already mapped.
 - `--kv fp8|int8`: the attention cache's rows (default fp8).
