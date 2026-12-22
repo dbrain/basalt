@@ -2,6 +2,7 @@
 // bit, over random weights (every scale byte that decodes finite, the denormal ones too) and activations of every density.
 // --bench [threads]: both from RAM, an expert never read twice in a row.
 #include "basalt/kernels/cpu/mxfp4_avx2.hpp"
+#include "basalt/kernels/cpu/mxfp4_avx512.hpp"   // the tier's permute
 #include "basalt/kernels/cpu/mxfp4_columns.hpp"
 
 #include <atomic>
@@ -40,7 +41,27 @@ int parity() {
     const size_t bytes = cpu::mxfp4_columns_bytes(kRowsN, kColsN);
     uint8_t* c = (uint8_t*) std::aligned_alloc(64, bytes);
     cpu::mxfp4_columns_build(w.data(), kRowBytes, kRowsN, kColsN, c);
+    std::vector<uint8_t> tier = w;
+    cpu::mxfp4_permute_down_colmajor(tier.data(), kRowsN, kColsN);
     int bad = 0;
+    constexpr int kWide = 8;   // the tier's kernel takes any number of tokens
+    for (const double density : {0.0, 0.02, 0.16, 0.5, 1.0})
+        for (int nt = 1; nt <= kWide; ++nt) {
+            std::vector<std::vector<uint8_t>> a;
+            std::vector<std::vector<float>> x((size_t) nt, std::vector<float>(kRowsN, 1.f)), y = x;
+            const void* ap[kWide];
+            float *xp[kWide], *yp[kWide];
+            for (int t = 0; t < nt; ++t) a.push_back(activation(rng, density));
+            for (int t = 0; t < nt; ++t) ap[t] = a[(size_t) t].data(), xp[t] = x[(size_t) t].data(), yp[t] = y[(size_t) t].data();
+            cpu::mxfp4_256_down_rows(w.data(), kRowBytes, kColsN, ap, nt, xp, 0, kRowsN);
+            for (int r = 0; r < kRowsN; r += cpu::kMxColBand)
+                cpu::mxfp4_columns_tier_down(tier.data(), kRowsN, kColsN, ap, nt, yp, r, r + cpu::kMxColBand);
+            for (int t = 0; t < nt; ++t)
+                if (std::memcmp(xp[t], yp[t], kRowsN * 4) != 0) {
+                    ++bad;
+                    std::printf("tier blob, density %.2f, %d tokens, token %d: MISMATCH (%g, %g)\n", density, nt, t, xp[t][0], yp[t][0]);
+                }
+        }
     for (const double density : {0.0, 0.02, 0.16, 0.5, 1.0})
         for (int nt = 1; nt <= cpu::kMxColMaxT; ++nt) {
             std::vector<std::vector<uint8_t>> a;
@@ -64,6 +85,7 @@ int parity() {
 }
 
 void bench(int threads) {
+    constexpr int kWide = 8;
     constexpr int kExperts = 600;   // 1 GB a side: nothing stays cached
     std::mt19937 rng(3);
     const size_t rb = kRowBytes * kRowsN, cb = cpu::mxfp4_columns_bytes(kRowsN, kColsN);
@@ -74,32 +96,40 @@ void bench(int threads) {
     const auto b0 = std::chrono::steady_clock::now();
     for (int e = 0; e < kExperts; ++e) cpu::mxfp4_columns_build(w + rb * e, kRowBytes, kRowsN, kColsN, c + cb * e);
     std::printf("build: %.3f ms an expert, one thread\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - b0).count() / kExperts);
-    for (int nt = 1; nt <= cpu::kMxColMaxT; ++nt) {
+    uint8_t* m = (uint8_t*) std::aligned_alloc(4096, (rb * kExperts + 4095) / 4096 * 4096);
+    std::memcpy(m, w, rb);
+    cpu::mxfp4_permute_down_colmajor(m, kRowsN, kColsN);
+    for (int e = 1; e < kExperts; ++e) std::memcpy(m + rb * e, m, rb);
+    for (int nt = 1; nt <= kWide; ++nt) {
         std::vector<std::vector<uint8_t>> a;
-        const void* ap[cpu::kMxColMaxT];
+        const void* ap[kWide];
         for (int t = 0; t < nt; ++t) a.push_back(activation(rng, 0.16));
         for (int t = 0; t < nt; ++t) ap[t] = a[(size_t) t].data();
-        for (int side = 0; side < 2; ++side) {
+        for (int side = 0; side < 3; ++side) {
+            if (side == 1 && nt > cpu::kMxColMaxT) continue;
             std::atomic<int> next{0};
             const auto t0 = std::chrono::steady_clock::now();
             std::vector<std::thread> th;
             for (int i = 0; i < threads; ++i)
                 th.emplace_back([&] {
-                    std::vector<float> o((size_t) kRowsN * cpu::kMxColMaxT);
-                    float* op[cpu::kMxColMaxT] = {o.data(), o.data() + kRowsN, o.data() + 2 * kRowsN};
+                    std::vector<float> o((size_t) kRowsN * kWide);
+                    float* op[kWide];
+                    for (int t = 0; t < kWide; ++t) op[t] = o.data() + (size_t) t * kRowsN;
                     for (int j; (j = next.fetch_add(1)) < kExperts * 6;) {
                         const int e = j / 6, r0 = j % 6 * cpu::kMxColBand, r1 = r0 + cpu::kMxColBand;
-                        if (side) cpu::mxfp4_columns_down(c + cb * e, kColsN, ap, nt, op, r0, r1);
+                        if (side == 2) cpu::mxfp4_columns_tier_down(m + rb * e, kRowsN, kColsN, ap, nt, op, r0, r1);
+                        else if (side) cpu::mxfp4_columns_down(c + cb * e, kColsN, ap, nt, op, r0, r1);
                         else cpu::mxfp4_256_down_rows(w + rb * e, kRowBytes, kColsN, ap, nt, op, r0, r1);
                     }
                 });
             for (auto& t : th) t.join();
-            std::printf("%d tokens, %s: %.1f us an expert's down half\n", nt, side ? "columns" : "rows   ",
+            std::printf("%d tokens, %s: %.1f us an expert's down half\n", nt, side == 2 ? "tier   " : side ? "columns" : "rows   ",
                         std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / kExperts);
         }
     }
     std::free(w);
     std::free(c);
+    std::free(m);
 }
 
 }  // namespace

@@ -50,7 +50,7 @@ struct NativeFmt {
     float relu2_cap = 0.f;              ///< > 0: no gate rows, h = relu(c tanh(u / c))^2 (native_fmt_gateless)
     /// true: the down rows are MXFP4 in the column-major layout (mxfp4_permute_down_colmajor), for
     /// mxfp4_512_sparse_down_rows from the FP32 h and not native_down_rows (which reads block rows); set by the owner of
-    /// the blobs after permuting them (AVX-512 only).
+    /// the blobs after permuting them. Without AVX-512 the pool reads them from the quantized h (mxfp4_columns_tier_down).
     bool sparse_down = false;
 };
 

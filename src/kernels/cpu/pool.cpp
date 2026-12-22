@@ -675,10 +675,22 @@ void ExpertPool::native_gu_range(int e, int r0, int r1) {
     else native_gu_rows(jf, j.blob, j.nact, j.nt, ff, r0, r1);
 }
 
+// Whether a column-major down runs from the quantized h (mxfp4_columns_tier_down): on AVX2, where it beats the FP32 rows.
+static bool sparse_from_q8(const NativeFmt& f) {
+    static const bool avx512 = cpu_avx512_ok();
+    return f.sparse_down && !avx512 && mxfp4_columns_fits((int) f.n_embd, (int) f.n_ff);
+}
+
 void ExpertPool::native_down_range(int e, int r0, int r1) {
     SplitBufMulti& sb = split_multi_[(size_t) e];
     const ExpertJobMulti& j = mjobs_[e];
     const NativeFmt& jf = j.fmt ? *j.fmt : *nfmt_;
+    if (sparse_from_q8(jf)) {
+        const void* hq[MAXT];
+        for (int t = 0; t < j.nt; ++t) hq[t] = sb.hq[t];
+        mxfp4_columns_tier_down(j.blob + jf.down_off, (int) jf.n_embd, (int) jf.n_ff, hq, j.nt, j.out, r0, r1);
+        return;
+    }
     if (jf.sparse_down) {   // the FP32 h straight from the up step, skipping its zero columns
         const float* ff[MAXT];
         for (int t = 0; t < j.nt; ++t) ff[t] = sb.ff[t];
@@ -716,7 +728,7 @@ void ExpertPool::native_down_range(int e, int r0, int r1) {
 void ExpertPool::native_quantize(int e) {
     SplitBufMulti& sb = split_multi_[(size_t) e];
     const NativeFmt& jf = mjobs_[e].fmt ? *mjobs_[e].fmt : *nfmt_;
-    if (jf.sparse_down) return;   // the sparse down rows read FP32 h directly
+    if (jf.sparse_down && !sparse_from_q8(jf)) return;   // the sparse down rows read FP32 h directly
     if (exl3_supported(jf.gu_type) || stq_pair_supported(jf.gu_type)) {
         const Exl3Isa isa = exl3_isa();
         float* gp[MAXT];

@@ -28,12 +28,17 @@ void mxfp4_columns_build(const uint8_t* w, size_t row_bytes, int rows, int n, ui
 /// out[t][r] = w_r . a[t] for rows [r0, r1), both multiples of kMxColBand; a[t]: Q8_0 blocks with no negative value;
 /// nt <= kMxColMaxT.
 void mxfp4_columns_down(const uint8_t* cols, int n, const void* const* act, int nt, float* const* out, int r0, int r1);
+/// The same products, bit for bit, read from an expert blob whose own down matrix [rows][n] is by column
+/// (mxfp4_permute_down_colmajor); any nt. Less work a column than the FP32 rows (mxfp4_256_sparse_down_rows): four
+/// columns' codes are summed as integers.
+void mxfp4_columns_tier_down(const uint8_t* w, int rows, int n, const void* const* act, int nt, float* const* out, int r0, int r1);
 
 #else
 
 inline bool mxfp4_columns_fits(int, int) noexcept { return false; }
 inline void mxfp4_columns_build(const uint8_t*, size_t, int, int, uint8_t*) {}
 inline void mxfp4_columns_down(const uint8_t*, int, const void* const*, int, float* const*, int, int) {}
+inline void mxfp4_columns_tier_down(const uint8_t*, int, int, const void* const*, int, float* const*, int, int) {}
 
 #endif
 
