@@ -231,7 +231,7 @@ struct Prefill::Run::Chunk::Experts::Group {
     int32_t* slot_h = grp_mapped ? m.grp_host + m.grp_tk : m.slot_host.data();
     int32_t* src_h = grp_mapped ? m.grp_host + 2 * m.grp_tk : m.src_host.data();
     // (an adapter read: where the CPU's gate/up rows take the adapter's delta, native_gu_rows_add, in the layer's one format)
-    const bool cpu_maybe = owner.cpu_pool_ != nullptr && !stream_all && m.src != nullptr && lay.native &&
+    const bool cpu_maybe = owner.cpu_pool_ != nullptr && !stream_all && m.tp_sync == nullptr && m.src != nullptr && lay.native &&
                            owner.next_ == nullptr && owner.stage_lb_ == 0 &&
                            (!m.adapter_read || (!lay.has_per_expert(l) &&
                                                 basalt::kernels::cpu::native_gu_add_supported(lay.fmt[(size_t) l])));

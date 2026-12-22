@@ -89,7 +89,7 @@ uint64_t PeerPrompt::peer_bytes(int rows, int sub_rows) const {
     sum += mx::act_bytes(R, LT);
     if (R > SR) sum += mx::act_bytes(SR, LT);
     sum += 2ull * R * g.n_used * sizeof(int32_t);
-    sum += bk::moe_sort_scratch((int) P, g.n_expert) + 2ull * (g.n_expert + 1) * 4 + 3ull * P * 4;
+    sum += bk::moe_sort_scratch((int) P, g.n_expert) + 2ull * (g.n_expert + 1) * 4 + 2ull * P * 4;
     sum += mx::act_bytes(P, g.n_ff_exp);
     sum += (uint64_t) P * LT * sizeof(float);
     sum += (uint64_t) R * LT * sizeof(float);
@@ -213,7 +213,6 @@ bool PeerPrompt::begin(int rows, cudaStream_t main_st) {
         c.eb.bounds = (int32_t*) a((size_t) (NE + 1) * 4);
         c.eb.tok = (int32_t*) a((size_t) P * 4);
         c.eb.dst = (int32_t*) a((size_t) P * 4);
-        c.eb.exp = (int32_t*) a((size_t) P * 4);
         c.eb.blk = (int32_t*) a((size_t) (NE + 1) * 4);
         c.eb.xq_h = a(mx::act_bytes(P, g.n_ff_exp));
         c.ex_rows = (float*) a((size_t) P * LT * sizeof(float));

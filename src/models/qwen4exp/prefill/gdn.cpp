@@ -48,12 +48,22 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
         return false;
     }
     if (!g.native_dense) {
-        // the norm writes ssm_out's int8 activations into the bound plane
+        // the norm writes ssm_out's int8 activations into the bound plane; under TP each token's scale is the full
+        // row's (both ranks' heads), and the product's FP32 partial goes to the all-reduce
         void* plane = m.gemm.i8_plane();
+        basalt::kernels::GdnRowAmaxHook hook;
+        if (m.tp_sync != nullptr) {
+            hook.buf = m.tp_amax;
+            hook.rank = m.tp_sync->rank;
+            hook.user = (void*) m.tp_sync;
+            hook.exchange = tp_amax_exchange;
+            basalt::kernels::gdn_row_amax_hook(&hook);
+        }
         gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
                             m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, nullptr, nullptr, (int) HV, (int8_t*) plane,
                             i8::plane_scales(plane, T, K));
-        if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
+        if (m.tp_sync != nullptr) basalt::kernels::gdn_row_amax_hook(nullptr);
+        if (!defer_output(wo) && !dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, out_rows()}}, err, out_epi()))
             return false;
         if (m.lora_on) {
             // the adapter's input is the norm's rows unquantized: the norm again, its BF16 image into yn (carved for
@@ -64,9 +74,8 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     } else {
         // native GGUF blocks: the norm's BF16 rows as the FP16 rows of the dequantized product
         gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
-                            m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, m.yn, nullptr, (int) HV, nullptr, nullptr);
-        bf16_to_f16(m.yn, m.yn, T * K, m.cs);
-        if (!dense_proj(m.gemm, true, v, m.yn, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
+                            m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, nullptr, nullptr, (int) HV, nullptr, nullptr, m.yn);
+        if (!dense_proj(m.gemm, true, v, m.yn, T, {{"ssm_out.weight", wo, out_rows()}}, err, out_epi()))
             return false;
         if (m.lora_on && !lora_dense(v.layer(), m.yn, lora::Elem::F16, K, {{lora::kSsmOut, m.bo, lora::Elem::BF16, N}}))
             return false;

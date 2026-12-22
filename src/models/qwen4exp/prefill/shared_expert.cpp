@@ -17,18 +17,28 @@ bool Prefill::Run::Chunk::shared_expert(const core::LayerView& v, const core::We
                                  {{lora::kShGate, m.sgate, lora::Elem::BF16, SFF}, {lora::kShUp, m.sup, lora::Elem::BF16, SFF}}))
         return false;
     if (!g.native_dense) {
-        // the SwiGLU straight into the down product's int8 activations
-        swiglu_pair_i8(m.sgate, m.sup, m.gemm.i8_plane(), T, m.cs);
-        if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))
-            return false;
-        if (m.lora_on) {   // the adapter's down reads the SwiGLU unquantized: its FP16 rows over the gate's (dead now)
-            swiglu_pair_f16(m.sgate, m.sup, m.sgate, T, SFF, m.cs);
-            if (!lora_dense(v.layer(), m.sgate, lora::Elem::F16, SFF, {{lora::kShDown, m.shared, lora::Elem::BF16, N}}))
+        // the SwiGLU straight into the down product's int8 activations; under TP scaled by the full row's amax (both
+        // ranks' halves of the hidden width), the down product's FP32 partial left for the combine
+        if (m.tp_sync != nullptr) {
+            swiglu_pair_i8_tp(m.sgate, m.sup, m.gemm.i8_plane(), T, m.cs, SFF, m.tp_amax, m.tp_sync->rank, tp_amax_exchange,
+                              (void*) m.tp_sync);
+            if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ffn_down_shexp.weight", wsd, m.tp_bo32}}, err, i8::Epilogue::Store))
                 return false;
+        } else {
+            swiglu_pair_i8(m.sgate, m.sup, m.gemm.i8_plane(), T, m.cs, SFF);
+            if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))
+                return false;
+            if (m.lora_on) {   // the adapter's down reads the SwiGLU unquantized: its FP16 rows over the gate's (dead now)
+                swiglu_pair_f16(m.sgate, m.sup, m.sgate, T, SFF, m.cs);
+                if (!lora_dense(v.layer(), m.sgate, lora::Elem::F16, SFF, {{lora::kShDown, m.shared, lora::Elem::BF16, N}}))
+                    return false;
+            }
         }
     } else {   // native GGUF blocks: the SwiGLU's FP16 rows (over the gate's) against the dequantized down
         swiglu_pair_f16(m.sgate, m.sup, m.sgate, T, SFF, m.cs);
-        if (!dense_proj(m.gemm, true, v, m.sgate, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))
+        if (!dense_proj(m.gemm, true, v, m.sgate, T,
+                        {{"ffn_down_shexp.weight", wsd, m.tp_sync != nullptr ? (void*) m.tp_bo32 : (void*) m.shared}}, err,
+                        m.tp_sync != nullptr ? i8::Epilogue::Store : i8::Epilogue::StoreBF16))
             return false;
         if (m.lora_on && !lora_dense(v.layer(), m.sgate, lora::Elem::F16, SFF, {{lora::kShDown, m.shared, lora::Elem::BF16, N}}))
             return false;

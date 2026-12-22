@@ -42,7 +42,7 @@ struct PromptBuffers {
 /// The device buffers of a run of routed-expert products over up to max_pairs (row, slot) pairs.
 struct ExpertBufs {
     void* sort_scr = nullptr;
-    int32_t *bounds = nullptr, *tok = nullptr, *dst = nullptr, *exp = nullptr, *blk = nullptr;   // [n_expert + 1], [max_pairs] x 3, [n_expert + 1]
+    int32_t *bounds = nullptr, *tok = nullptr, *dst = nullptr, *blk = nullptr;   // [n_expert + 1], [max_pairs] x 2, [n_expert + 1]
     void* xq_h = nullptr;   // MXFP8 planes of H [max_pairs][n_ff_exp]
     /// The MXFP8 hidden planes shared with the dense MLP and the mixer's projection.
     static size_t hidden_bytes(const Geometry& g, int rows);
@@ -55,7 +55,7 @@ struct ExpertBufs {
 /// [n_latent]. The buffers hold max_pairs pairs (rows * n_used at least) and size the products' grids.
 void expert_products(const Geometry& g, const ExpertBufs& b, const unsigned long long* up_blobs,
                      const unsigned long long* dn_blobs, const void* xq_lat, int64_t lat_rows, const int32_t* ids, int rows,
-                     int64_t max_pairs, float* out, cudaStream_t st);
+                     int64_t max_pairs, float* out, cudaStream_t st, bool colmajor_down = false);
 
 class PromptPath {
 public:
@@ -94,6 +94,8 @@ public:
     void hold(bool h) { hold_ = h; }
     /// The room back to the tier (its copies refilled); before a window decodes.
     bool end(cudaStream_t st, std::string& err);
+    /// Restore borrowed expert storage and publish the tables after a prompt, image or KV allocation.
+    bool restore_tier(cudaStream_t st, std::string& err);
     bool began() const { return began_; }
     /// The device bytes the open buffers and staging hold (0 when not begun): room the prompt already took.
     uint64_t held_bytes() const;
@@ -129,6 +131,9 @@ public:
     /// Whether a second card or the CPU pool computes experts of the open path: the caller then runs the mixer between
     /// experts() and combine(), and the buffers of the two never share space. Otherwise combine() comes first.
     bool overlaps() const { return overlap_; }
+    /// Pack paired-head SDSA indexer key and query panels into dead w_->go scratch (zero extra VRAM).
+    bool prepare_idx_panels(const SdsaCache& c, int64_t pos_end, const float* qf, int rows, int heads,
+                            uint32_t*& k_panels, float*& q_panels, cudaStream_t st);
 
 private:
     void mx8_planes(const Mx8& m, const void* planes, int rows, float* y, cudaStream_t st);
@@ -139,7 +144,6 @@ private:
     void issue(int l, int rows);
     size_t staging_bytes() const { return (size_t) stage_slots_ * m_.stage_slot() + 4096; }
     cudaError_t alloc_all();
-    bool restore_tier(cudaStream_t st, std::string& err);
     void free_all();
     uint64_t work_bytes(int R) const;
 
