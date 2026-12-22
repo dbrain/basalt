@@ -495,16 +495,24 @@ bool ConversationStore::write_job(Job& job, const ConversationSource& img, uint6
     if (!stage.p) { error = "no write buffer"; return false; }
     // One process writes at a time: from here until the index has the conversation (the caller then lets go), no other
     // removes a file this one finds there.
-    {
-        basalt::platform::FileLock taken;
-        if (!basalt::platform::lock_file(dir_ + "/" + kWriterName, taken)) {
+    // The lock is taken and recorded in one hold of mu_: taken before it, a clean-up holding mu_ meanwhile would find the
+    // lock file held, take this write for another process's and leave the files it evicted.
+    for (const std::string lock = dir_ + "/" + kWriterName;;) {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (basalt::platform::try_lock_file(lock, writer_lock_)) {
+                DirLock dl(*this);
+                refresh_locked();
+                break;
+            }
+        }
+        // another process's write: waited for without mu_, then tried again
+        basalt::platform::FileLock wait;
+        if (!basalt::platform::lock_file(lock, wait)) {
             error = "cannot lock the conversation store for writing";
             return false;
         }
-        std::lock_guard<std::mutex> lk(mu_);
-        writer_lock_ = taken;
-        DirLock dl(*this);
-        refresh_locked();
+        basalt::platform::unlock_file(wait);
     }
     // A part file (block or state): named by its prefix and bytes; written unless it is there already.
     auto part = [&](char kind, Srcs& srcs, Header h, uint64_t& key) -> bool {

@@ -37,6 +37,13 @@ struct ConversationStoreFixture {
     static std::unique_lock<std::timed_mutex> hold_writer(ConversationStore& st) {
         return std::unique_lock<std::timed_mutex>(st.write_mu_);
     }
+    static bool sees_another_writer(ConversationStore& st) {
+        std::lock_guard<std::mutex> lk(st.mu_);
+        const bool seen = st.another_writes_locked();
+        // held a moment, so that a writer about to take the directory's writer lock arrives meanwhile
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+        return seen || st.another_writes_locked();
+    }
 };
 }  // namespace basalt::core
 

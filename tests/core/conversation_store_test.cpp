@@ -208,6 +208,69 @@ void full_while_another_writes(const std::string& dir, uint64_t id) {
     remove_dir(dir);
 }
 
+// A store's own write is never taken for another process's: the clean-up an eviction runs would leave the files it
+// evicted, and the conversation it made room for would be refused.
+void own_write_is_not_anothers(const std::string& dir, uint64_t id) {
+    std::string err;
+    const auto convo = [](int32_t seed) {
+        std::vector<int32_t> ids(4097);
+        for (size_t i = 0; i < ids.size(); ++i) ids[i] = (int32_t) (i * 5 + (size_t) seed);
+        return image(ids, {1000});
+    };
+    {
+        Store st;
+        CHECK(st.open(dir, id, 1ull << 30, err));
+        std::atomic<bool> done{false};
+        size_t mistaken = 0;
+        std::thread look([&] {
+            while (!done) {
+                mistaken += ConversationStoreFixture::sees_another_writer(st);
+                std::this_thread::sleep_for(std::chrono::microseconds(50));
+            }
+        });
+        for (int32_t i = 0; i < 20; ++i) {
+            CHECK(st.put(convo(i), 1ull << 30));
+            st.flush();
+        }
+        done = true;
+        look.join();
+        CHECK(mistaken == 0);
+    }
+    remove_dir(dir);
+    {
+        // a full directory, and conversations that leave the RAM cache together: each has room made for it
+        const uint64_t each = convo(0).bytes();
+        Store st;
+        CHECK(st.open(dir, id, each * 8, err));
+        // many files to list, as a folder in use has: an eviction takes long enough for the writer to start meanwhile
+        for (int i = 0; i < 2000; ++i)
+            if (std::FILE* f = basalt::platform::open_file_utf8(dir + "/" + std::to_string(i) + ".other", "wb")) std::fclose(f);
+        for (int32_t i = 0; i < 10; ++i) {
+            CHECK(st.put(convo(100 + i), 1ull << 30));
+            st.flush();
+        }
+        size_t refused = 0;
+        for (int32_t i = 0; i < 60; ++i) {
+            SavedConversation a = convo(1000 + 3 * i), b = convo(1001 + 3 * i), c = convo(1002 + 3 * i);
+            // from none to a gap the writer has begun its write in: one of them ends as it takes the writer lock
+            const auto gap = [i] {
+                const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(5 * i);
+                while (std::chrono::steady_clock::now() < until) {}
+            };
+            refused += !st.put(std::move(a), 1ull << 30);
+            gap();
+            refused += !st.put(std::move(b), 1ull << 30);
+            gap();
+            refused += !st.put(std::move(c), 1ull << 30);
+            st.flush();
+        }
+        CHECK(refused == 0 && st.stats().refused_budget == 0);
+        CHECK(st.stats().counted <= each * 8);
+        if (refused) std::fprintf(stderr, "refused %zu of 180\n", refused);
+    }
+    remove_dir(dir);
+}
+
 int main() {
     const auto path = std::filesystem::temp_directory_path() /
                       ("basalt-store-test-" + std::to_string((long long) basalt::platform::process_id()));
@@ -555,6 +618,7 @@ int main() {
     continued_by_another_store(dir + "-continued", id);
     full_of_another_stores(dir + "-full", id);
     full_while_another_writes(dir + "-writing", id);
+    own_write_is_not_anothers(dir + "-own", id);
     {
         const std::string dir2 = dir + "-rows";
         compressed_rows(dir2);
