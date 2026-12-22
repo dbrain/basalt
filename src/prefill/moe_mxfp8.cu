@@ -939,6 +939,9 @@ __global__ __launch_bounds__(W4 ? kThreads : kThreadsP, W4 ? 2 : 1) void gemm_ke
                 compute.template operator()<MT>();
             }
         }
+        if constexpr (CM) {
+            if (kt + 1 < nkt) cm_store(cm, smem + NS * AStage + ((kt + 1) % NS) * BStage);
+        }
     }
 
     }

@@ -495,8 +495,8 @@ int main(int argc, char** argv) {
     int cc_major = 0;
     cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, 0);
     if (cc_major < 10) {   // an older peer card: the MXFP4 product's f16 form is all it runs
-        if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) return mxfp4_bench(), 0;
-        return mxfp4_section(512) != 0 || mxfp4_section(640) != 0 ? 1 : 0;
+        if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) return mxfp4_bench(), colmajor_bench(), 0;
+        return mxfp4_section(512) != 0 || mxfp4_section(640) != 0 || colmajor_section() != 0 ? 1 : 0;
     }
 
     if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) {
