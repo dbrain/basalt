@@ -68,6 +68,9 @@ void latent_combine_add(const float* e, const int32_t* ids_local, const float* w
                         int width, const float* norm, float eps, float* out, void* stream);
 /// out[dst[i]] = rows[i] (n rows of `width` values, a multiple of 4).
 void scatter_rows(const float* rows, const int32_t* dst, int n, int width, float* out, void* stream);
+/// Split the prompt router input in one pass. The first n values are hi = bf16(x),
+/// the next n are bf16(x - hi) for the correction product.
+void bf16_split(const float* x, uint16_t* out, int64_t n, void* stream);
 /// Masked weighted latent sum: out[r] = sum_{j: ids_peer[r * k + j] >= 0} w[r][j] * e[r * k + j].
 void latent_peer_sum(const float* e, const float* w, const int32_t* ids_peer, int rows, int k, int width, float* out,
                      void* stream);

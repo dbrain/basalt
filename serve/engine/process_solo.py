@@ -97,9 +97,7 @@ class EngineSolo:
         if getattr(self, "turns", None) is not None:
             yield from self.generate_turns(ids, max_new, sampling, cancel, embeddings, stop_soon, stamps=stamps)
             return
-        self.progress = None
-        self._reset_read()
-        self.prefill_tok_s_mean = None
+        self._start_read()
         if text is not None:
             body = text.text
             clip = " clip=1" if text.clip else ""
@@ -172,6 +170,8 @@ class EngineSolo:
                     lp = logprob_line(line.split()[1:])
                     continue
                 if line.startswith("T "):
+                    if self.progress is not None:
+                        self._end_read()
                     clock.token()
                     if cancel.is_set():
                         return
@@ -215,6 +215,7 @@ class EngineSolo:
                     err = line[4:].strip()
                     raise request_err(err, text.explain(err) if text is not None else None)
         finally:
+            self._end_read()
             detach_cancel()
             detach_stop()
             if not done and self._run is run:             # consumer left early: STOP and drain to DONE
