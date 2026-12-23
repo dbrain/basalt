@@ -82,8 +82,12 @@ class EngineBatch:
         capture = capture_of(sampling)   # the engine runs a capture read in slot 0 only
         holder = sampling.get(LABELS_OUT_KEY) if decision else None
 
-        def ctl_len() -> int:       # a decision waits as length 0: the shortest, so it goes first and reads give way
-            return 0 if decision else size()
+        def ctl_len(left: int) -> int:   # a decision waits as length 0: the shortest, so it goes first and reads give way
+            return 0 if decision else left
+
+        def unread() -> int:        # the prompt tokens this request's read has still to go, as _to_read counts a waiting one's
+            pp = self.prompt_progress()
+            return max(1, size() - max(pp.get("read") or 0, pp.get("cache") or 0))
 
         def ref() -> str:           # where a GEN line has its ids
             return f"#{handle}" + ("+" + ",".join(str(int(t)) for t in extra) if extra else "")
@@ -116,7 +120,7 @@ class EngineBatch:
                     self.last["effective_cap"] = cap_limit
                 if eff_prompt is not None:
                     self.last["effective_prompt"] = eff_prompt
-        ok = yield from self._take_control(cancel, ctl_len())
+        ok = yield from self._take_control(cancel, ctl_len(self._to_read(size(), ids)))
         if not ok:
             return
         holding, born = True, self.gen                  # born: engine generation holding the control lines
@@ -134,7 +138,7 @@ class EngineBatch:
             attach()
             while True:   # loops when a request alone in a slot returns to solo
                 if not holding:
-                    ok = yield from self._take_control(cancel, ctl_len())
+                    ok = yield from self._take_control(cancel, ctl_len(self._to_read(size(), ids)))
                     if not ok:
                         return
                     holding, born = True, self.gen
@@ -173,7 +177,7 @@ class EngineBatch:
                         stamps.setdefault("admitted", time.time())
                     run0, run_size, yield_sent = len(out), size(), False
                     if solo_slot is not None:
-                        self._hold(solo_slot, 0)                # the run overwrites what the slot held
+                        self._overwrite(solo_slot, ids, solo_meets[solo_slot])   # the run overwrites what the slot held
                     phase = "solo"
                     self._ctl_mode, self._ctl_result, self._yielded = "solo", None, None
                     self._ctl_erred = False
@@ -190,7 +194,7 @@ class EngineBatch:
                             yield t
                         if x is None:                       # heartbeat
                             if (not yield_sent and not out and can_yield() and yields < self.YIELDS_MAX and
-                                    self._shorter_waiting(size(), 2 if solo_slot is None else 1)):
+                                    self._shorter_waiting(unread(), 2 if solo_slot is None else 1)):
                                 if solo_slot is None:
                                     with self.slot_cv:      # slot the partial read will wait in
                                         yield_meets = meets()
@@ -291,14 +295,14 @@ class EngineBatch:
                                         return
                             if refresh:
                                 if not holding:
-                                    ok = yield from self._take_control(cancel, ctl_len())
+                                    ok = yield from self._take_control(cancel, ctl_len(self._to_read(size(), ids)))
                                     if not ok:
                                         return
                                     holding, born = True, self.gen
                                 attach()
                                 continue
                         if not holding:                         # waited for the slot: take the control lines again
-                            ok = yield from self._take_control(cancel, ctl_len())
+                            ok = yield from self._take_control(cancel, ctl_len(max(1, size() - meets()[slot])))
                             if not ok:
                                 return
                             holding, born = True, self.gen
@@ -316,7 +320,7 @@ class EngineBatch:
                             holding = False
                             with self.slot_cv:
                                 ctl_epoch = self.ctl_epoch
-                            ok = yield from self._take_control(cancel, ctl_len(), after_epoch=ctl_epoch)
+                            ok = yield from self._take_control(cancel, ctl_len(max(1, size() - self.slot_held[slot])), after_epoch=ctl_epoch)
                             if not ok:
                                 return
                             holding, born = True, self.gen
@@ -354,7 +358,7 @@ class EngineBatch:
                         stamped = stamps is not None and "admitted" not in stamps
                         if stamped:
                             stamps["admitted"] = time.time()
-                        self._hold(slot, 0)                     # admission overwrites the slot
+                        self._overwrite(slot, ids, meets()[slot])   # admission overwrites the slot
                         phase = "admit"
                         self._ctl_mode, self._ctl_result, self._yielded = "batch", None, None
                         self._ctl_erred = False
@@ -365,7 +369,7 @@ class EngineBatch:
                         def ask_yield():    # a shorter request waits: the read gives way at its next chunk boundary
                             nonlocal asked
                             if (not asked and can_yield() and (yields < self.YIELDS_MAX or self._decision_waiting()) and
-                                    self._shorter_waiting(size())):
+                                    self._shorter_waiting(unread())):
                                 self._send(f"BYIELD {slot}")
                                 asked = True
                         for x in self._control(cancel, pending.append, idle=ask_yield, prompt_len=size()):
