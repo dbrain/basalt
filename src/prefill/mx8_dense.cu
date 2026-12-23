@@ -498,14 +498,6 @@ bool dense_fits(int64_t cols, const DenseOut* outs, int n) {
     return true;
 }
 
-bool dense_preferred() {
-    static const bool on = [] {
-        const char* v = std::getenv("BASALT_PREFILL_DENSE");
-        return v == nullptr || std::strcmp(v, "run") != 0;
-    }();
-    return on;
-}
-
 bool dense_paired_shape_fits(int64_t cols, int64_t rows, const void* w) {
     return cols > 0 && cols % 128 == 0 && rows > 0 && rows % 128 == 0 && ((uintptr_t) w & 15) == 0;
 }

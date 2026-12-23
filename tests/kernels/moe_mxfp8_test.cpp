@@ -535,56 +535,9 @@ void mxfp4_bench() {
 }
 }  // namespace
 
-// --dense: the plain MXFP8 product at Mistral 5 Nano's dense shapes, 8192 rows (time per call)
-static int dense_bench() {
-    struct Shape { const char* name; int n_out, k; };
-    const Shape shapes[] = {{"gdp_in", 18432, 3072}, {"ffn_up", 12288, 3072}, {"qkv", 4608, 3072}, {"shexp_up", 4096, 3072},
-                            {"attn_out", 3072, 4096}, {"ffn_down", 3072, 12288}, {"gdp_out", 3072, 1536}};
-    const int rows = 8192;
-    for (const Shape& s : shapes) {
-        const size_t wbytes = (size_t) s.n_out * (s.k / 32) * sizeof(block_mxfp8);
-        uint8_t* dw; cudaMalloc(&dw, wbytes + 64);
-        std::vector<uint8_t> hw(wbytes);
-        uint32_t st = 12345u;
-        for (size_t i = 0; i < wbytes; ++i) { st = st * 1664525u + 1013904223u; hw[i] = (uint8_t) (st >> 24); }
-        for (size_t b = 0; b < wbytes / sizeof(block_mxfp8); ++b) hw[b * sizeof(block_mxfp8)] = (uint8_t) (120 + (b % 8));   // sane scales
-        cudaMemcpy(dw, hw.data(), wbytes, cudaMemcpyHostToDevice);
-        float *dx, *dout; cudaMalloc(&dx, (size_t) rows * s.k * 4); cudaMalloc(&dout, (size_t) rows * s.n_out * 4);
-        std::vector<float> hx((size_t) rows * s.k);
-        for (size_t i = 0; i < hx.size(); ++i) { st = st * 1664525u + 1013904223u; hx[i] = ((int) (st >> 9) % 2001 - 1000) * 1e-3f; }
-        cudaMemcpy(dx, hx.data(), hx.size() * 4, cudaMemcpyHostToDevice);
-        void* da; cudaMalloc(&da, mx::act_bytes(rows, s.k));
-        int32_t hb[2] = {0, rows};
-        int32_t *db, *dblk; cudaMalloc(&db, 8); cudaMalloc(&dblk, 8);
-        cudaMemcpy(db, hb, 8, cudaMemcpyHostToDevice);
-        mx::plan_blocks(db, 1, dblk, nullptr);
-        mx::Product p{};
-        p.base = dw; p.stride = wbytes; p.w_off = 0; p.w_rows = s.n_out; p.w_cols = s.k; p.n = 1;
-        p.act = da; p.act_rows = rows; p.bounds = db; p.blk_off = dblk; p.blocks = mx::max_blocks(rows, 1);
-        p.dst = dout; p.ld_dst = s.n_out;
-        mx::quantize_tokens(dx, rows, s.k, s.k, da, nullptr);
-        mx::run(p, nullptr);
-        cudaDeviceSynchronize();
-        cudaEvent_t a, b; cudaEventCreate(&a); cudaEventCreate(&b);
-        cudaEventRecord(a);
-        for (int i = 0; i < 20; ++i) mx::run(p, nullptr);
-        cudaEventRecord(b); cudaEventSynchronize(b);
-        float ms; cudaEventElapsedTime(&ms, a, b); ms /= 20.0f;
-        std::vector<float> ho((size_t) rows * s.n_out);
-        cudaMemcpy(ho.data(), dout, ho.size() * 4, cudaMemcpyDeviceToHost);
-        uint64_t h = 1469598103934665603ull;
-        for (float f : ho) { uint32_t u; std::memcpy(&u, &f, 4); h = (h ^ u) * 1099511628211ull; }
-        std::printf("dense %-9s %5d x %5d, %d rows: %8.1f us (%6.1f TFLOP/s) fnv %016llx err %s\n", s.name, s.n_out, s.k, rows, ms * 1e3,
-                    2.0 * rows * s.n_out * s.k / (ms * 1e9), (unsigned long long) h, cudaGetErrorString(cudaGetLastError()));
-        cudaFree(dw); cudaFree(dx); cudaFree(dout); cudaFree(da); cudaFree(db); cudaFree(dblk);
-    }
-    return 0;
-}
-
 int main(int argc, char** argv) {
     int ndev = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) return 77;
-    if (argc > 1 && std::strcmp(argv[1], "--dense") == 0) return dense_bench();
     int cc_major = 0;
     cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, 0);
     if (cc_major < 10) {   // an older peer card: the MXFP4 product's f16 form is all it runs

@@ -756,7 +756,7 @@ void PromptPath::mx8_planes(const Mx8& m, const void* planes, int rows, float* y
         mx::dense_paired(d, m.K, planes, rows, false, st);
         return;
     }
-    if (mx::dense_preferred() && mx::dense_fits(m.K, &d, 1)) {
+    if (mx::dense_fits(m.K, &d, 1)) {
         mx::dense(&d, 1, m.K, planes, rows, false, st);
         return;
     }
@@ -768,7 +768,7 @@ void PromptPath::mx8_planes(const Mx8& m, const void* planes, int rows, float* y
 }
 
 void PromptPath::mlp(const Mx8& up, const Mx8& down, int rows, float* y, cudaStream_t st) {
-    if (!up.paired && mx::dense_preferred() && mx::dense_relu2_fits(up.K, up.w, up.rows, eb_.xq_h)) {
+    if (!up.paired && mx::dense_relu2_fits(up.K, up.w, up.rows, eb_.xq_h)) {
         mx::dense_relu2_mxfp8(up.w, up.rows, up.K, input_planes(), rows, m_.geo().clamp, eb_.xq_h, st);
     } else {
         plan_rows(rows, st);
@@ -785,7 +785,7 @@ void PromptPath::mlp(const Mx8& up, const Mx8& down, int rows, float* y, cudaStr
         mx::dense_paired(dd, down.K, eb_.xq_h, rows, false, st);
         return;
     }
-    if (mx::dense_preferred() && mx::dense_fits(down.K, &dd, 1)) {
+    if (mx::dense_fits(down.K, &dd, 1)) {
         mx::dense(&dd, 1, down.K, eb_.xq_h, rows, false, st);
         return;
     }
