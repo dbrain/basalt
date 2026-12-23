@@ -11,3 +11,5 @@
 3376 6e4e313b5 mistral5: one attention launch for the passes of a prompt chunk
 3949 28624b4f9 the CPU's sparse column-major down rows on AVX2 (our two-card column layout needs it)
 3816 344f4097e a preempted chat no longer starves while idle chats hold the KV pool
+3961 e8edb3414 the next turn of a long cached chat no longer waits as if it were a whole new prompt
+4365 5e5f4492e a chat over the disk write queue's size is streamed to disk, not refused
