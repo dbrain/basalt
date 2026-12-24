@@ -91,9 +91,15 @@ If the startup log shows expert homes on the main card and long prompts fall bac
 - **Decode:** the card computes its resident experts from a table of their weights. Rows routed to the CPU pool go
   through mapped memory while the card computes its own. When there is room for copies, experts a conversation keeps
   routing to can replace cached copies of experts it stopped using.
+  For sustained drafting on one discrete GPU with a single slot and automatic placement, spare VRAM can
+  temporarily hold the drafter's remaining RAM experts, then those of up to four early routed layers.
+  Each layer switches over after its copies finish. Prompt staging, KV pressure and sleep return the space.
+  Fixed expert placement, file-backed experts and `--reproducible` disable these copies.
 - **Prompt:** a chunk reads every expert on the card. Each layer's off-card experts are copied to staging on the card
   two layers ahead of the products. Experts on a second card travel directly when peer access and a test copy succeed,
-  otherwise through a page-locked host buffer. The expert hidden rows reuse the mixer's projection buffer, and DeltaProduct and
+  otherwise through a page-locked host buffer. When direct peer copies are active, staging uses `cudaMalloc` memory outside
+  the borrowed arena when free memory above the tier floor allows it, falling back to the borrowed arena when memory is tight.
+  The expert hidden rows reuse the mixer's projection buffer, and DeltaProduct and
   sparse attention share scratch because only one runs in each block. The buffers and staging can borrow VRAM from
   cached copies until decode starts. Expert homes stay in place. If even a 512-row chunk cannot fit, the engine
   returns the borrowed memory and reads the remaining rows in smaller decode windows. This is slower and logs a warning.
@@ -110,10 +116,20 @@ If the startup log shows expert homes on the main card and long prompts fall bac
   The context budget and VRAM floor still apply. With `--vision dynamic`, the planner keeps the staging reserve
   because the image encoder can borrow VRAM from expert copies but cannot borrow it from fixed homes.
 - **Repeated documents** can use one extra checkpoint in a single text session with room for at least four checkpoints
-  (`--prompt-cache` at least 4) and `--prompt-cache-root` from 1 to 256. After restoring a system prompt of at least 256 tokens, the server
-  saves a repeated prefix of at least 256 more tokens when the changed suffix is 1 to 128 tokens long. A later
-  question can reuse that prefix if the tokens match exactly. This uses an existing cache slot and can change
+  (`--prompt-cache` at least 4) and `--prompt-cache-root` from 1 to 256. On the first read of a single user turn, the
+  server saves the prefix through the newline before a final line of 4 to 64 tokens that contains `?` or starts
+  with `Task:`, `Query:` or `Request:` followed by one space and text, as in `Task: Return the invoice total.` The prefix must
+  span at least 384 tokens from the user marker and the newline must end a token. After restoring a system prompt of
+  at least 256 tokens, the server saves a repeated prefix of at least 256 more tokens when the changed suffix is
+  1 to 128 tokens long. A later question can reuse that prefix if the tokens match exactly. This uses an existing cache slot and can change
   prompt chunk boundaries, so reproducible mode skips the extra checkpoint.
+- **Edits near the end of a document** can reuse an earlier pass with `--late-edit-checkpoint` (off by default).
+  This requires the repeated-document settings above, a spare checkpoint block, no separate system checkpoint
+  and no RAM or disk conversation tier. On a first read from the start, the server can save one completed pass
+  covering at least 32,768 tokens with 8,192 to 49,152 tokens left before the question. This adds a synchronous
+  copy of the running state to host memory even if the document is never edited. The server also keeps the
+  prefix IDs. After an edit beyond that point the unchanged prefix can be restored and the revised document
+  reused for another question. With the option off, ordinary document checkpoints work as before.
 - **Context:** the cache is small: the DeltaProduct state does not grow, and each attention layer (the MTP block's too) keeps
   one FP8 row of 528 bytes and one indexer row of 132 bytes a position. The pool's cells take about 6.4 KB a position:
   16,384 positions 106 MiB, 262,144 positions 1.6 GiB, 1,048,576 positions 6.4 GiB, besides 201 MiB of state a slot.
@@ -156,8 +172,12 @@ apart. A user turn of text and then one picture is rendered with the picture fir
   call for the model; `none` leaves the tools out of the prompt. When the request offers no tools, a call stays in the
   thinking or answer as text. In a stream, each call is sent when the next call
   starts or the reply ends. At a normal stop, missing or malformed arguments, including non-finite numbers, fall back
-  to answer text. This includes a JSON string that swallows a second call header made of the actual
-  `[TOOL_CALLS]` and `[ARGS]` control tokens. Quoting the same characters as ordinary text is fine.
+  to answer text. If all calls were rejected and one swallowed a second `[TOOL_CALLS]` and `[ARGS]` control-token
+  header, the server leaves the rejected calls out of the retry prompt, keeps the preceding reasoning and prose,
+  and asks the model to try again once. Neither fragment runs. A valid call anywhere in the reply prevents the retry.
+  The retry needs room for the note and at least 64 more tokens, with no forced call or stop strings.
+  If the server already closed the thinking block, it keeps the text fallback. Quoting the same characters
+  as ordinary text is fine.
   The server drops a call cut short by the token cap. A call with no parameters needs an explicit `{}`.
   While a call is buffered, Chat Completions sends empty deltas and Messages sends `ping` events to keep the stream alive.
 - Structured output: a `json_schema` response format writes the request's schema into `[MODEL_SETTINGS]` beside the effort,
@@ -220,16 +240,20 @@ lookups itself. That takes more RAM (the start line "RAM expert tier" gives it);
 
 ## Flags
 
-- `--max-context N`: default 32,768, 1,024 up to 1,048,576 (the model's training length; there is no scaling to go past it).
+- `--max-context N`: default 8,192, 1,024 up to 1,048,576 (the model's training length; there is no scaling to go past it).
 - `--spec N`: the widest verify window (default 16, the most). The MTP drafter fills at most four rows of it (the anchor and
   three drafts); prompt lookup (`--suffix-draft`) and a grammar's forced tokens may fill the rest. Below 2 the drafter is off
   and not loaded.
+  With one slot on one card, greedy lookup can use up to 32 rows when the KV pages are already mapped: a matching suffix or a
+  repeating sequence in the reply, including cycles and numbers that advance by a constant step. Unless `--reproducible` is set,
+  a repeating row can also follow the numeric tokens in the last 2,048 prompt tokens when the previous three identify a unique
+  next numeric token, and three completed rows of a table with several changing fields can identify the input columns in the
+  last 4,096. The model verifies every token and keeps only the matching prefix. Sampling and grammars keep the ordinary window.
 - `--expert-columns-gib N`: RAM for a second copy of the experts' down matrices, by column (about 23 GiB holds them all). By
   default none is made where the experts' one copy can itself be kept by column: every expert in RAM or on a second card, on
   an AVX2 or AVX-512 CPU; elsewhere the default is up to half of the RAM still free, and 0 is none. N above 0 keeps the
   experts by row and makes the second copy. The squared ReLU leaves about one inner value in six nonzero, so the CPU
   reads a sixth of a down matrix instead of all of it. Same bits. On a Ryzen 5600X with DDR4 the CPU's experts run 40% faster.
-  With one slot on one card, greedy lookup can use up to 32 rows when the KV pages are already mapped.
 - `--kv fp8|int8`: the attention cache's rows (default fp8).
 - `--diag-tensor-link host|p2p`: with `--gpu-mode tensor`, the link the two cards' sums use (default: P2P when both cards
   have peer access, else host memory).

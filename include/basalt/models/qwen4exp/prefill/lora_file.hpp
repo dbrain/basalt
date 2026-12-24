@@ -184,7 +184,7 @@ struct Unit {
 std::vector<char> plan_residency(const std::vector<Unit>& units, const std::vector<double>& heat, int64_t n_expert,
                                  uint64_t budget);
 
-/// The heat file (--adapter-heat): "basalt-adapter-heat 1 <n_layers> <n_expert>\n", then one line per layer of n_expert
+/// The heat file (--clef-adapter-heat): "basalt-adapter-heat 1 <n_layers> <n_expert>\n", then one line per layer of n_expert
 /// routed-row counts.  read: false (with `err`) when absent or of another shape.
 bool read_heat(const std::string& path, int64_t n_layers, int64_t n_expert, std::vector<double>& heat, std::string& err);
 bool write_heat(const std::string& path, int64_t n_layers, int64_t n_expert, const std::vector<double>& heat,

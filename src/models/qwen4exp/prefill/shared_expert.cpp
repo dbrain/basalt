@@ -16,6 +16,9 @@ bool Prefill::Run::Chunk::shared_expert(const core::LayerView& v, const core::We
     if (m.lora_on && !lora_dense(v.layer(), m.mixed_h, lora::Elem::F16, N,
                                  {{lora::kShGate, m.sgate, lora::Elem::BF16, SFF}, {lora::kShUp, m.sup, lora::Elem::BF16, SFF}}))
         return false;
+    using basalt::models::qwen4exp::Proj;
+    const int64_t l = v.layer();
+    adapt(l, {{Proj::Gate, m.sgate, SFF}, {Proj::Up, m.sup, SFF}}, m.mixed_h);
     if (!g.native_dense) {
         // the SwiGLU straight into the down product's int8 activations; under TP scaled by the full row's amax (both
         // ranks' halves of the hidden width), the down product's FP32 partial left for the combine
@@ -42,6 +45,10 @@ bool Prefill::Run::Chunk::shared_expert(const core::LayerView& v, const core::We
             return false;
         if (m.lora_on && !lora_dense(v.layer(), m.sgate, lora::Elem::F16, SFF, {{lora::kShDown, m.shared, lora::Elem::BF16, N}}))
             return false;
+    }
+    if (adapted(l, Proj::Down)) {
+        if (!g.native_dense) swiglu_pair_f16(m.sgate, m.sup, m.sgate, T, SFF, m.cs);
+        adapt(l, {{Proj::Down, m.shared, N}}, m.sgate);
     }
     if (gate_done) return true;   // the router's launch computed the scalar gate
     if (wgi->kind != core::WeightKind::Bf16InF32) { err = "prefill: shared gate is not BF16"; return false; }

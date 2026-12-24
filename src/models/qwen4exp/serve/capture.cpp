@@ -17,7 +17,7 @@ std::string Session::capture_refusal(bool adapter) const {
     if (e_.peer.valid()) return "a capture read runs without a peer card";
     if (e_.pf_parts.size() != 1 || e_.pf_parts[0].first < 0)
         return "a capture read needs the prompt path's loan from the expert cache (its buffers are its own here)";
-    if (adapter && !basalt::prefill::lora::adapter().loaded()) return "this engine was started without --adapter";
+    if (adapter && !basalt::prefill::lora::adapter().loaded()) return "this engine was started without --clef-adapter";
     if (std::string why = basalt::prefill::Prefill::adapter_read_refusal(); !why.empty()) return why;
     // the adapter layout's smallest chunk must fit the loan planned for the configured chunk (PromptRead::lend)
     const auto& p = e_.pf_parts[0];
@@ -144,9 +144,8 @@ int Engine::capture_failed(int b, std::string& e) {
         return 1;
     }
     (void) cudaGetLastError();
-    std::string ze;
-    if (!zero_slot(b, ze)) {
-        e += "; zeroing slot " + std::to_string(b) + " after it: " + ze;
+    if (const basalt::model::Result z = zero_slot(b); !z.ok()) {
+        e += "; zeroing slot " + std::to_string(b) + " after it: " + z.message;
         return 1;
     }
     basalt::log::warn("basalt serve", "a capture read failed (%s): refused, slot %d zeroed", e.c_str(), b);

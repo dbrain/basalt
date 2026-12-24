@@ -42,7 +42,6 @@ struct Options : CommonOptions {
     /// stage events include every gap where the GPU waited for the host.
     bool graph_only = false;
     bool gpu_only_full = false;   ///< pre + post + head, the true per-token GPU floor
-    bool mmap_experts = false;    ///< opt OUT of the resident arena, back to a file mapping
     std::string shared_expert_arena; ///< optional file backing for the resident arena shared by processes
     bool resident_cpu_experts = false; ///< mmap-backed static-cache misses copied into ordinary RAM
     /// `--resident-experts` (the low-RAM resident mode): `--resident-cpu-experts` with the copy
@@ -137,26 +136,17 @@ struct Options : CommonOptions {
     /// result) goes through the verify windows, S tokens at a time, instead of the batched prompt path (0 = always
     /// the batched path)
     int64_t short_read = model::flag_default::short_read;
-    /// A control vector on the residual stream (basalt/kernels/cvec.hpp), with llama.cpp's flags: the
-    /// `experimental-speed-projection` profile passes `--control-vector-scaled FILE:1.0 --control-vector-layer-range
-    /// 4 44 --cvec-mode project --cvec-dir per-layer`.  None by default; --serve switches a loaded one per request.
-    std::vector<std::pair<std::string, float>> cvec_files;
-    int cvec_first = -1, cvec_last = -1;   ///< llama.cpp's defaults: 1 .. the last layer
-    int cvec_mode = 1;                     ///< 0 = project, 1 = add (llama.cpp's default)
-    int cvec_single = -1;                  ///< --cvec-dir single:L (project mode): layer L's direction everywhere
-    /// --serve: also checkpoint a long prompt part at multiples of N tokens, its deepest ones (0 = turn boundaries only)
-    int64_t prompt_cache_every = model::flag_default::prompt_cache_every;
-    /// --adapter FILE: a LoRA adapter (prefill/lora.hpp) for the reads that ask for it; none by default.
-    /// --adapter-chunk N: the longest chunk such a read runs.
-    std::string adapter_path;
-    int64_t adapter_chunk = model::flag_default::adapter_chunk;
-    /// --adapter-vram-mib N: the adapter's factors kept on the card (the dense projections' first, then the routed
+    /// --clef-adapter FILE: a LoRA adapter (prefill/lora.hpp) for the reads that ask for it; none by default.
+    /// --clef-adapter-chunk N: the longest chunk such a read runs.
+    std::string clef_adapter_path;
+    int64_t clef_adapter_chunk = model::flag_default::clef_adapter_chunk;
+    /// --clef-adapter-vram-mib N: the adapter's factors kept on the card (the dense projections' first, then the routed
     /// experts' by heat), out of the expert cache; the rest is copied per layer.  0: every factor is.
-    int64_t adapter_vram_mib = model::flag_default::adapter_vram_mib;
-    /// --adapter-heat FILE: the routed rows adapter reads counted per layer and expert, read at load to rank the experts'
+    int64_t clef_adapter_vram_mib = model::flag_default::clef_adapter_vram_mib;
+    /// --clef-adapter-heat FILE: the routed rows adapter reads counted per layer and expert, read at load to rank the experts'
     /// factors for the resident share and written at exit; without it the expert profile ranks them.
-    std::string adapter_heat;
-    /// --clef-head DIR: Clef-2's joint schema head (prefill/clef_head.hpp), loaded with --adapter: a request with
+    std::string clef_adapter_heat;
+    /// --clef-head DIR: Clef-2's joint schema head (prefill/clef_head.hpp), loaded with --clef-adapter: a request with
     /// `clef=<spec>` is a capture read the head scores on the card.
     std::string clef_head;
     /// --kv-disk DIR: back streamed INT8 K/V blocks on disk in this directory (empty = off).

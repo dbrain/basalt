@@ -247,10 +247,10 @@ void Engine::at_exit() {
     for (int st = 0; st < std::max(n_stages, 1); ++st)
         for (const std::string& r : stage_ver(st).route_report()) basalt::log::info("basalt serve", "%s", r.c_str());
     save_profile("exit");   // QUIT, or the server closed stdin
-    if (!o.adapter_heat.empty() && basalt::prefill::lora::adapter().loaded()) {
+    if (!o.clef_adapter_heat.empty() && basalt::prefill::lora::adapter().loaded()) {
         std::string he;
         if (basalt::prefill::lora::adapter().save_heat(he))
-            basalt::log::info("basalt serve", "adapter heat saved to %s", o.adapter_heat.c_str());
+            basalt::log::info("basalt serve", "adapter heat saved to %s", o.clef_adapter_heat.c_str());
         else
             basalt::log::warn("basalt serve", "the adapter heat was not saved: %s", he.c_str());
     }
@@ -272,7 +272,7 @@ std::string Engine::info_words() {
     std::snprintf(line, sizeof line,
                   "kv=%s kv_resident=%lld expert_slots=%lld expert_cache_mib=%lld "
                   "expert_slots_primary=%lld expert_cache_primary_mib=%lld spec=%d "
-                  "vram_free_mib=%lld cvec=%s arena_mib=%lld pool_workers=%d pcie_frac=%.2f "
+                  "vram_free_mib=%lld arena_mib=%lld pool_workers=%d pcie_frac=%.2f "
                   "conversation_cache_mib=%lld conversation_cache_slots=%d "
                   "conversation_cache_min_free_mib=%lld conversation_cache_min_tokens=%d tail_role_token=%lld vram_elastic=%d "
                   "ram_experts_mib=%lld ",
@@ -282,7 +282,7 @@ std::string Engine::info_words() {
                   (long long) slots_all, (long long) mib_all,
                   (long long) slots_primary, (long long) mib_primary,
                   o.spec,
-                  (long long) (free_b >> 20), cvec_summary.c_str(),
+                  (long long) (free_b >> 20),
                   (long long) ((o.mmap_experts ? src.resident_bytes() : basalt::kernels::cpu::expert_layout().total) >> 20),
                   pool.workers(), o.pcie_frac,
                   (long long) o.conversation_cache_mib, o.conversation_cache_slots,

@@ -26,6 +26,9 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     if (m.lora_on && !lora_dense(v.layer(), m.mixed_h, lora::Elem::F16, N,
                                  {{lora::kQkv, m.qkv, lora::Elem::BF16, C}, {lora::kGateZ, m.z, lora::Elem::BF16, ZV}}))
         return false;
+    using basalt::models::qwen4exp::Proj;
+    const int64_t l = v.layer();
+    adapt(l, {{Proj::Qkv, m.qkv, C}, {Proj::Z, m.z, ZV}}, m.mixed_h);
     if (wa->i8 == nullptr && wb->i8 == nullptr && wa->kind == core::WeightKind::Bf16InF32 &&
         wb->kind == core::WeightKind::Bf16InF32 && wa->data && wb->data) {
         // alpha and beta over the same rows: one launch reads them once
@@ -40,6 +43,7 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     if (m.lora_on && !lora_dense(v.layer(), m.mixed_bf, lora::Elem::BF16, N,
                                  {{lora::kAlpha, m.ab, lora::Elem::F32, 2 * HV}, {lora::kBeta, m.ab + HV, lora::Elem::F32, 2 * HV}}))
         return false;
+    adapt(l, {{Proj::Alpha, m.ab, 2 * HV}, {Proj::Beta, m.ab + HV, 2 * HV}}, m.mixed_h, true);
     gdn_gates(m.ab, (const float*) wdt->data, (const float*) wsa->data, m.gate, m.beta, T, m.cs, (int) HV);
     const basalt::kernels::GdnGate act = g.gdn_gate_silu ? basalt::kernels::GdnGate::Silu : basalt::kernels::GdnGate::Sigmoid;
     const int64_t K = HV * g.ssm_state_size;
@@ -61,7 +65,7 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
         }
         gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
                             m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, nullptr, nullptr, (int) HV, (int8_t*) plane,
-                            i8::plane_scales(plane, T, K));
+                            i8::plane_scales(plane, T, K), adapted(l, Proj::Out) ? m.yn : nullptr);
         if (m.tp_sync != nullptr) basalt::kernels::gdn_row_amax_hook(nullptr);
         if (!defer_output(wo) && !dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, out_rows()}}, err, out_epi()))
             return false;
@@ -80,6 +84,7 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
         if (m.lora_on && !lora_dense(v.layer(), m.yn, lora::Elem::F16, K, {{lora::kSsmOut, m.bo, lora::Elem::BF16, N}}))
             return false;
     }
+    adapt(l, {{Proj::Out, m.bo, N}}, m.yn);
     ++gdn_index;
     return true;
 }

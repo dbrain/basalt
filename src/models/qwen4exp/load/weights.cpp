@@ -329,24 +329,19 @@ int weights(Context& context) {
             basalt::kernels::mrope_table_set(context.tp->mrope);
         }
     }
-    // before session_init: every graph captured from here on has the vector's kernels where it applies
-    std::string cvec_summary = "0";
-    if (!o.cvec_files.empty()) {
-        std::string ce;
-        if (!cli::load_control_vectors(o, g, cvec_summary, ce)) {
-            basalt::log::error("basalt generate", "control vector: %s", ce.c_str());
-            return 2;
+    if (context.adapters != nullptr) {   // a layer split's cards take their layers' experts once the cut is known (sessions)
+        bool ok = *context.multi_gpu ? context.adapters->upload(err) : context.adapters->upload_experts(0, g.n_layers, err) && context.adapters->upload(err);
+        for (const int d : o.peer_devices) {
+            const basalt::core::OnDevice on(d);
+            ok = ok && context.adapters->upload_experts(0, g.n_layers, err);
         }
-        if (tp_on) {
-            const basalt::core::OnDevice on1(context.tp->dev);
-            if (!basalt::kernels::cvec_replicate(ce)) {
-                basalt::log::error("basalt generate", "TP=2 rank 1 control vector: %s", ce.c_str());
-                return 1;
-            }
+        if (!ok) {
+            basalt::log::error("basalt generate", "%s", err.c_str());
+            return 1;
         }
     }
-    // --adapter: its staging on the card before the expert cache is sized from what is left, its file in pinned RAM
-    if (!o.adapter_path.empty()) {
+    // --clef-adapter: its staging on the card before the expert cache is sized from what is left, its file in pinned RAM
+    if (!o.clef_adapter_path.empty()) {
         namespace lora = basalt::prefill::lora;
         lora::ModelDims d;
         d.n_layers = g.n_layers;
@@ -364,21 +359,21 @@ int weights(Context& context) {
         d.qsa.resize((size_t) g.n_layers);
         for (int64_t l = 0; l < g.n_layers; ++l) d.qsa[(size_t) l] = basalt::core::is_qsa_layer(g, l) ? 1 : 0;
         lora::LoadOptions lo;
-        lo.max_tokens = o.adapter_chunk;
-        lo.vram_bytes = (uint64_t) std::max<int64_t>(0, o.adapter_vram_mib) << 20;
-        lo.heat_path = o.adapter_heat;
+        lo.max_tokens = o.clef_adapter_chunk;
+        lo.vram_bytes = (uint64_t) std::max<int64_t>(0, o.clef_adapter_vram_mib) << 20;
+        lo.heat_path = o.clef_adapter_heat;
         // without a heat file the expert profile ranks the routed experts' factors
         if (context.profile != nullptr) lo.seed = *context.profile;
         std::string ae;
-        if (!lora::adapter().load(o.adapter_path, d, lo, ae)) {
-            basalt::log::error("basalt generate", "--adapter: %s", ae.c_str());
+        if (!lora::adapter().load(o.clef_adapter_path, d, lo, ae)) {
+            basalt::log::error("basalt generate", "--clef-adapter: %s", ae.c_str());
             return 2;
         }
     }
-    // --clef-head: the head scores adapter reads, so it loads only beside --adapter; its weights and a workspace for
+    // --clef-head: the head scores adapter reads, so it loads only beside --clef-adapter; its weights and a workspace for
     // the usual decision go on the card before the expert cache is sized, and one dummy read loads its kernels
-    if (!o.clef_head.empty() && o.adapter_path.empty()) {
-        basalt::log::warn("basalt generate", "--clef-head %s not loaded: it scores adapter reads (--adapter)", o.clef_head.c_str());
+    if (!o.clef_head.empty() && o.clef_adapter_path.empty()) {
+        basalt::log::warn("basalt generate", "--clef-head %s not loaded: it scores adapter reads (--clef-adapter)", o.clef_head.c_str());
     } else if (!o.clef_head.empty()) {
         constexpr int64_t kRows = 4096, kQuestions = 16, kOptions = 64, kWarmRows = 512;
         int dev = 0;
@@ -437,7 +432,6 @@ int weights(Context& context) {
     context.wt = &wt;
     context.d_mrope = &d_mrope;
     context.mrope_host = &mrope_host;
-    context.cvec_summary = &cvec_summary;
     context.ss = &ss;
     context.sbuf = &sbuf;
     context.main_stream = &main_stream;

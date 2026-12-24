@@ -141,7 +141,7 @@ bool Prefill::Run::Chunk::execute() {
     core::progress_at("reading the prompt (batched): preparing the chunk from token", p0);
     ++owner.stats_.chunks;
     if (m.lora_on && T > lora::adapter().max_tokens()) {   // its scratch holds max_tokens rows of the down products
-        err = "prefill: an adapter read's chunk of " + std::to_string(T) + " rows is over --adapter-chunk (" +
+        err = "prefill: an adapter read's chunk of " + std::to_string(T) + " rows is over --clef-adapter-chunk (" +
               std::to_string(lora::adapter().max_tokens()) + ")";
         return false;
     }

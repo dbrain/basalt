@@ -1,4 +1,4 @@
-// src/program/serve/session_capture.cpp - a session server request's capture read (adapter=1 / hid= / clef=): its prompt
+// src/program/serve/session_capture.cpp - a session server request's capture read (capture_adapter=1 / hid= / clef=): its prompt
 // through the model's prompt path, and its rows written out or its head's logits sent in place of a decode.
 #include "basalt/platform/file.hpp"
 #include "session_runtime.hpp"
@@ -35,7 +35,7 @@ Flow SessionRequest::read_capture(int64_t to) {
         pr.more = end < to;
         pr.between = between;
         pr.others = rt_.batch_running();
-        pr.adapter = req_adapter;
+        pr.adapter = req_capture_adapter;
         pr.hidden = clef ? nullptr : &hidden_;
         pr.head = clef ? &head_ : nullptr;
         const int64_t base = at;

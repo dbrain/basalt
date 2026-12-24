@@ -97,7 +97,7 @@ class ClefEngine:
         path = sampling[process.CLEF_KEY]
         with open(path) as f:
             spec = json.load(f)
-        self.calls.append({"ids": list(ids), "spec": spec, "path": path, "adapter": sampling.get(process.ADAPTER_KEY),
+        self.calls.append({"ids": list(ids), "spec": spec, "path": path, "adapter": sampling.get(process.CAPTURE_ADAPTER_KEY),
                            "keys": process.ProcessEngine.sampling_keys(sampling)})
         got = self.logits if self.logits is not None else [[float(i) for i in range(len(q["options"]))]
                                                            for q in spec["questions"]]
@@ -135,7 +135,7 @@ class ClefTest(unittest.TestCase):
             {"type": clef.QUESTION_TYPES["noul"], "span": list(enc["questions"][1]["span"]),
              "options": [list(o) for o in enc["questions"][1]["options"]]}]})
         self.assertTrue(call["adapter"])
-        self.assertIn(" adapter=1 clef=" + call["path"], call["keys"])
+        self.assertIn(" capture_adapter=1 clef=" + call["path"], call["keys"])
         self.assertTrue(os.path.isabs(call["path"]))
         self.assertFalse(os.path.exists(os.path.dirname(call["path"])))     # the private spec dir is gone
         # options sorted by id: logits 0, 1, 2 for open, overdue, paid -> paid

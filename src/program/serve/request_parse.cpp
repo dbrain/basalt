@@ -77,7 +77,6 @@ Flow Request::parse() {
     req_bias_present = false;
     req_reply = -1;         // reply=N: the ids past the first N are the reply this request continues, the server's close tokens included
     req_gprompt = -1;       // gprompt=N: the first N ids are the prompt, the rest tokens the request has already generated
-    req_cvec = 1;   // cvec=0|1: a loaded control vector for this request (on when absent)
     req_relax = default_relax();   // relax=P: this request's --relaxed-drafting (0 = exact)
     // ppl=K [ppl_t=T]: quality gate (basalt/program/ppl_gate.hpp) - chunk K of --ppl-base, the rest of
     // the chunk teacher-forced through verify windows of T tokens, every token committed; ppl_score=0 forces
@@ -94,11 +93,12 @@ Flow Request::parse() {
     req_logprobs = -1;   // logprobs=K (0..20): each sent pick's log probability and the row's K likeliest tokens
     req_labels.clear();   // labels=a,b,..: see request.hpp
     req_ckpt = 0;
-    req_adapter = false;
+    req_capture_adapter = false;
     req_hid.clear();
     req_clef.clear();
     req_clef_spec.clear();
     req_clip = 0;   // clip=1: the cap follows the room left after tokenizing or respelling the prompt
+    std::string adapter_name;   // adapter=NAME: the adapter this request runs with
     auto req_script_filter = runtime_.o.script_filter;
     if (endp != nullptr) {   // GENI takes the same keys (image requests were always greedy); its
                              // embedding file path is the first token without an =
@@ -124,7 +124,7 @@ Flow Request::parse() {
             }
             else if (key == "reply") req_reply = std::atoll(tok.c_str() + eq + 1);
             else if (key == "gprompt") req_gprompt = std::atoll(tok.c_str() + eq + 1);
-            else if (key == "cvec") req_cvec = std::atoi(tok.c_str() + eq + 1);
+            else if (key == "adapter") adapter_name = tok.substr(eq + 1);
             else if (key == "temperature") req_temperature = fv;
             else if (key == "think_temp") req_think_temperature = fv;
             else if (key == "think_close") req_think_close = std::atoi(tok.c_str() + eq + 1);
@@ -168,7 +168,7 @@ Flow Request::parse() {
                 }
             }
             else if (key == "clip") req_clip = std::atoi(tok.c_str() + eq + 1);
-            else if (key == "adapter") req_adapter = std::atoi(tok.c_str() + eq + 1) != 0;
+            else if (key == "capture_adapter") req_capture_adapter = std::atoi(tok.c_str() + eq + 1) != 0;
             else if (key == "hid") req_hid = tok.substr(eq + 1);
             else if (key == "clef") req_clef = tok.substr(eq + 1);
             else if (key == "ppl") req_ppl = std::atoi(tok.c_str() + eq + 1);
@@ -180,6 +180,13 @@ Flow Request::parse() {
             // unknown keys are skipped: the ids start at the first token without '='
         }
     }
+
+    bool known = true;
+    req_adapter = runtime_.adapter_id(adapter_name, known);
+    if (!known) { std::printf("ERR adapter: no adapter has the name '%s'\n", adapter_name.c_str()); return Flow::next; }
+    req_decode_only = runtime_.adapter_decode_only(req_adapter);
+    decode_adapter_on = false;
+    neutral_snap.reset();
 
     // a sampling value out of range is refused, never changed (the server refuses it first: config.checked_sampling)
     const char* bad = nullptr;
@@ -289,8 +296,8 @@ Flow Request::parse() {
         return Flow::next;
     }
     n = (int64_t) ids.size();
-    if (req_adapter && !capture()) {   // the decode windows have no adapter: an adapter read is a capture read
-        std::printf("ERR adapter=1 needs hid=<path> or clef=<path> (an adapter read captures the hidden states and generates "
+    if (req_capture_adapter && !capture()) {   // the decode windows have no adapter: an adapter read is a capture read
+        std::printf("ERR capture_adapter=1 needs hid=<path> or clef=<path> (an adapter read captures the hidden states and generates "
                     "nothing)\n");
         return Flow::next;
     }
@@ -302,7 +309,7 @@ Flow Request::parse() {
                           : req_ppl >= 0 || req_score >= 0 ? "not with ppl or score"
                           : !std::filesystem::path(path).is_absolute() ? "an absolute path, with no spaces"
                                                                        : nullptr;
-        std::string refusal = why != nullptr ? std::string(why) : capture_refusal(req_adapter);
+        std::string refusal = why != nullptr ? std::string(why) : capture_refusal(req_capture_adapter);
         if (refusal.empty() && !req_clef.empty()) {
             if (!read_text_file(req_clef, req_clef_spec)) refusal = "cannot read " + req_clef;
             else refusal = head_refusal(req_clef_spec, n);

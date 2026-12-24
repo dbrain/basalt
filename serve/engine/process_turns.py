@@ -26,8 +26,7 @@ class EngineTurns:
         with self.slot_cv:
             self.hold_seq = self.__dict__.get("hold_seq", 0) + 1
             seq = self.hold_seq
-        gen = self.gen
-        handle, n = self._hold_prompt(ids, embeddings)
+        handle, n, gen = self._hold_prompt(ids, embeddings)
         held.update(handle=handle, gen=gen, seq=seq)
         return n
 

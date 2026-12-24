@@ -1,6 +1,6 @@
 """Clef-2 (Cloudflare/clef-2) decisions on the base Qwen4 pack + a decision-only LoRA: its prompt and its answers.
 
-encode() builds the joint prompt and the question/option spans; the engine (--adapter + --clef-head) reads the prompt with
+encode() builds the joint prompt and the question/option spans; the engine (--clef-adapter + --clef-head) reads the prompt with
 the adapter and scores the spans with the joint schema head on the card (prefill/clef_head.hpp; its FP32 reference is the
 release's joint_schema_model.py). answer() turns one question's option probabilities into the API's answer.
 """

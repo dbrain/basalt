@@ -13,7 +13,7 @@ import shutil
 import tempfile
 import time
 
-from serve.engine.process import ADAPTER_KEY, CKPT_KEY, CLEF_KEY, LABELS_KEY, LABELS_OUT_KEY
+from serve.engine.process import CAPTURE_ADAPTER_KEY, CKPT_KEY, CLEF_KEY, LABELS_KEY, LABELS_OUT_KEY
 from serve.engine.turns import Turns
 from serve.models import clef, inkling2
 
@@ -194,7 +194,7 @@ def common_prefix(a: list[int], b: list[int]) -> int:
 
 def clef_engine(engine) -> bool:
     """Whether /v1/systemone runs as Clef-2: the engine was started with the decision adapter and Clef's head
-    (`adapter` + `clef-head` in its config entry; INFO clef_head=1)."""
+    (`clef-adapter` + `clef-head` in its config entry; INFO clef_head=1)."""
     info = getattr(engine, "info", None) or {}
     return bool(info.get("clef_head"))
 
@@ -235,7 +235,7 @@ def run_clef(svc, body, cancel) -> dict:
     try:
         with open(path, "w") as f:
             json.dump(clef_spec(enc), f, separators=(",", ":"))
-        for _ in engine.generate(ids, 1, {"temperature": 0.0, ADAPTER_KEY: True, CLEF_KEY: path, LABELS_OUT_KEY: holder},
+        for _ in engine.generate(ids, 1, {"temperature": 0.0, CAPTURE_ADAPTER_KEY: True, CLEF_KEY: path, LABELS_OUT_KEY: holder},
                                  cancel):
             pass
     finally:

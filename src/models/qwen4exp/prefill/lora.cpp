@@ -156,7 +156,7 @@ bool Adapter::load(const std::string& path, const ModelDims& d, const LoadOption
             heat_from = o.heat_path;
         } else {
             if (std::filesystem::exists(o.heat_path))
-                basalt::log::warn("basalt", "--adapter-heat %s not used: %s", o.heat_path.c_str(), he.c_str());
+                basalt::log::warn("basalt", "--clef-adapter-heat %s not used: %s", o.heat_path.c_str(), he.c_str());
             if (!o.seed.empty()) {
                 heat = heat_from_profile(o.seed, L, E);
                 heat_from = "the expert profile";

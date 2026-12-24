@@ -1,4 +1,4 @@
-"""Capture reads (adapter=1 hid=<path>): the request keys, the H line and the slot they take (no engine)."""
+"""Capture reads (capture_adapter=1 hid=<path>): the request keys, the H line and the slot they take (no engine)."""
 import types
 import unittest
 
@@ -10,16 +10,16 @@ from serve.engine.process import ProcessEngine
 class CaptureReadTest(unittest.TestCase):
     def test_keys(self):
         self.assertEqual(process.capture_keys({process.HID_KEY: "/tmp/r.hid"}), " hid=/tmp/r.hid")
-        self.assertEqual(process.capture_keys({process.HID_KEY: "/tmp/r.hid", process.ADAPTER_KEY: True}),
-                         " adapter=1 hid=/tmp/r.hid")
-        self.assertEqual(process.capture_keys({process.ADAPTER_KEY: True}), "")   # the adapter alone is no capture
-        self.assertIn(" adapter=1 hid=/x", ProcessEngine.sampling_keys({process.HID_KEY: "/x", process.ADAPTER_KEY: 1}))
+        self.assertEqual(process.capture_keys({process.HID_KEY: "/tmp/r.hid", process.CAPTURE_ADAPTER_KEY: True}),
+                         " capture_adapter=1 hid=/tmp/r.hid")
+        self.assertEqual(process.capture_keys({process.CAPTURE_ADAPTER_KEY: True}), "")   # the adapter alone is no capture
+        self.assertIn(" capture_adapter=1 hid=/x", ProcessEngine.sampling_keys({process.HID_KEY: "/x", process.CAPTURE_ADAPTER_KEY: 1}))
         with self.assertRaises(ValueError):
             ProcessEngine.sampling_keys({process.HID_KEY: "/a b"})
 
     def test_capture_of(self):
         self.assertTrue(process.capture_of({process.HID_KEY: "/x"}))
-        self.assertFalse(process.capture_of({process.ADAPTER_KEY: True}))
+        self.assertFalse(process.capture_of({process.CAPTURE_ADAPTER_KEY: True}))
         self.assertFalse(process.capture_of({}))
         self.assertFalse(process.capture_of(None))
 
