@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <mutex>
 #include <new>
 #include <type_traits>
 #include <utility>
@@ -15,6 +16,46 @@
 namespace basalt::core {
 
 class ConversationSegmentPool;
+
+// Freed large blocks of parked conversations, kept for the next park. A park into fresh memory spends most of its time in page
+// faults (4 KiB ones where no huge page is ready); a conversation that came back or was evicted has just freed as much. Blocks
+// come in whole steps of 4 MiB, so conversations of different lengths share them. Bounded; what does not fit goes back.
+class ConversationBlockCache {
+public:
+    static constexpr size_t step = size_t(4) << 20, classes = 4;          // 4, 8, 12 and 16 MiB
+    static constexpr size_t limit_bytes = size_t(4) << 30;
+    static size_t rounded(size_t bytes) { return (bytes + step - 1) / step * step; }
+    static bool takes(size_t bytes) { return bytes >= (size_t(2) << 20) && bytes <= step * classes; }
+    static ConversationBlockCache& instance() {
+        static auto* cache = new ConversationBlockCache;                 // outlives every buffer
+        return *cache;
+    }
+    void* take(size_t bytes) {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto& list = free_[rounded(bytes) / step - 1];
+        if (list.empty()) return nullptr;
+        void* p = list.back();
+        list.pop_back();
+        held_ -= rounded(bytes);
+        return p;
+    }
+    bool give(void* p, size_t bytes) noexcept {
+        try {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (held_ + rounded(bytes) > limit_bytes) return false;
+            free_[rounded(bytes) / step - 1].push_back(p);
+            held_ += rounded(bytes);
+            return true;
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
+    }
+
+private:
+    std::mutex mu_;
+    std::vector<void*> free_[classes];
+    size_t held_ = 0;
+};
 
 // Snapshot-owned host storage. Appending never relocates existing payloads;
 // only the small segment directory can move. No sharing or copy-on-write is
@@ -126,7 +167,10 @@ private:
             if (n > SIZE_MAX / sizeof(T)) throw std::bad_alloc();
             const size_t bytes = n * sizeof(T);
             if (!huge(bytes)) return static_cast<T*>(basalt::platform::alloc_reclaimable(bytes));
-            void* p = basalt::platform::alloc_aligned(bytes, huge_bytes);
+            const bool cached = ConversationBlockCache::takes(bytes);
+            if (cached)
+                if (void* kept = ConversationBlockCache::instance().take(bytes)) return static_cast<T*>(kept);
+            void* p = basalt::platform::alloc_aligned(cached ? ConversationBlockCache::rounded(bytes) : bytes, huge_bytes);
             if (!p) throw std::bad_alloc();
             basalt::platform::advise_hugepages(p, bytes);
             return static_cast<T*>(p);
@@ -134,7 +178,8 @@ private:
         void deallocate(T* p, size_t n) noexcept {
             const size_t bytes = n * sizeof(T);
             if (!huge(bytes)) basalt::platform::free_reclaimable(p, bytes);
-            else basalt::platform::free_aligned(p);
+            else if (!ConversationBlockCache::takes(bytes) || !ConversationBlockCache::instance().give(p, bytes))
+                basalt::platform::free_aligned(p);
         }
         template <class U> void construct(U* p) { ::new (static_cast<void*>(p)) U; }
         template <class U, class... A> void construct(U* p, A&&... a) { ::new (static_cast<void*>(p)) U(std::forward<A>(a)...); }
