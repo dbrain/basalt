@@ -10,7 +10,7 @@ namespace basalt::models::qwen4exp::serve {
 
 class Session final : public basalt::model::BatchSession {
 public:
-    static constexpr int kBetweenRows = 8192;   ///< a read's chunk while other slots decode (prefill_window_rows)
+    static constexpr int kBetweenRows = 16384;   ///< a read's chunk while other slots decode (prefill_window_rows)
     static constexpr int kBetweenRowsPeer = 4096;   ///< with a peer card (= Engine::kBesideChunkFloor)
     static constexpr int kAloneRows = 65536;    ///< a read's part while none does (prefill_alone_rows)
     static constexpr int kAloneMinRows = 16384; ///< the fewest rows of such a part (prefill_alone_min_rows)
@@ -32,7 +32,7 @@ public:
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }   // between rounds, never beside
     int64_t prefill_between_min_rows() const override {
         const int w = prefill_window_rows();
-        return 2 * (int64_t) (w > 0 ? w : kBetweenRows);
+        return w == kBetweenRowsPeer ? 2 * (int64_t) w : kBetweenRows;
     }
     int64_t prompt_checkpoint_rows() const override;
     bool shares_prompt_prefixes() const override;
